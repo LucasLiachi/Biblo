@@ -1,4 +1,4 @@
-import type { ChatMessage, Citation, IndexStatus, LibraryEntry, LinksInfo, LLMSettings, LLMSettingsInput } from "../types";
+import type { ChatMessage, Citation, IndexStatus, LibraryEntry, LinksInfo, LocalGraphData, LLMSettings, LLMSettingsInput } from "../types";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public detail?: unknown) {
@@ -134,6 +134,10 @@ export const api = {
 
   async links(path: string): Promise<LinksInfo> {
     return (await request(`/links?${q({ path })}`)).json();
+  },
+
+  async graphLocal(path: string, depth = 1): Promise<LocalGraphData> {
+    return (await request(`/graph/local?${q({ path, depth: String(depth) })}`)).json();
   },
 
   async resolveLink(target: string, library: string): Promise<string | null> {

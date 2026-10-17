@@ -72,3 +72,152 @@ async def resolve_link(target: str = Query(..., min_length=1), library: str = Qu
     async with _require_pool().acquire() as conn:
         path = await conn.fetchval(RESOLVE_IN_LIBRARY.format(target="$2"), library, key)
     return {"target": key, "path": path}
+
+
+@router.get("/graph/local")
+async def local_graph(
+    path: str = Query(..., min_length=1),
+    depth: int = Query(1, ge=1, le=2),
+) -> dict[str, object]:
+    """Retorna o subgrafo centrado no documento (1 ou 2 saltos de vizinhança)."""
+    library = library_of(path)
+    async with _require_pool().acquire() as conn:
+        center_row = await conn.fetchrow(
+            "SELECT id, path, title, kind, link_key FROM documents WHERE path = $1",
+            path,
+        )
+        center_title = center_row["title"] if center_row else path.rsplit("/", 1)[-1]
+        center_kind = center_row["kind"] if center_row else "markdown"
+
+        nodes: dict[str, dict[str, object]] = {
+            path: {
+                "id": path,
+                "path": path,
+                "title": center_title,
+                "kind": center_kind,
+                "isCenter": True,
+                "unresolved": False,
+            }
+        }
+        edges: list[dict[str, object]] = []
+        edge_keys: set[tuple[str, str]] = set()
+
+        def add_edge(src: str, dst: str, kind: str) -> None:
+            if (src, dst) not in edge_keys:
+                edge_keys.add((src, dst))
+                edges.append({"source": src, "target": dst, "kind": kind})
+
+        async def fetch_direct_links(doc_path: str) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+            d_key = normalize_link_target(doc_path)[len(library) + 1 :]
+            d_stem = d_key.rsplit("/", 1)[-1]
+            b_links = await conn.fetch(
+                """
+                SELECT DISTINCT d.path, d.title, d.kind FROM links l
+                JOIN documents d ON d.id = l.source_id
+                WHERE (l.target_key = $2 OR l.target_key = $3) AND d.path <> $4 AND starts_with(d.path, $1 || '/')
+                ORDER BY d.path
+                """,
+                library, d_key, d_stem, doc_path,
+            )
+            o_links = await conn.fetch(
+                f"""
+                SELECT l.target_key, ({RESOLVE_IN_LIBRARY.format(target="l.target_key")}) AS path
+                FROM links l JOIN documents d ON d.id = l.source_id
+                WHERE d.path = $2 ORDER BY l.target_key
+                """,
+                library, doc_path,
+            )
+            return [dict(b) for b in b_links], [dict(o) for o in o_links]
+
+        # 1º salto (depth >= 1)
+        b_links_1, o_links_1 = await fetch_direct_links(path)
+        first_hop_paths: set[str] = set()
+
+        for b in b_links_1:
+            p = str(b["path"])
+            first_hop_paths.add(p)
+            if p not in nodes:
+                nodes[p] = {
+                    "id": p,
+                    "path": p,
+                    "title": b["title"],
+                    "kind": b["kind"],
+                    "isCenter": False,
+                    "unresolved": False,
+                }
+            add_edge(p, path, "backlink")
+
+        for o in o_links_1:
+            target_path = o["path"]
+            target_key = str(o["target_key"])
+            if target_path:
+                tp_str = str(target_path)
+                first_hop_paths.add(tp_str)
+                if tp_str not in nodes:
+                    target_row = await conn.fetchrow(
+                        "SELECT title, kind FROM documents WHERE path = $1", tp_str
+                    )
+                    nodes[tp_str] = {
+                        "id": tp_str,
+                        "path": tp_str,
+                        "title": target_row["title"] if target_row else tp_str.rsplit("/", 1)[-1],
+                        "kind": target_row["kind"] if target_row else "markdown",
+                        "isCenter": False,
+                        "unresolved": False,
+                    }
+                add_edge(path, tp_str, "outgoing")
+            else:
+                unresolved_id = f"unresolved:{target_key}"
+                if unresolved_id not in nodes:
+                    nodes[unresolved_id] = {
+                        "id": unresolved_id,
+                        "path": None,
+                        "title": target_key,
+                        "kind": None,
+                        "isCenter": False,
+                        "unresolved": True,
+                    }
+                add_edge(path, unresolved_id, "outgoing")
+
+        # 2º salto (depth == 2)
+        if depth >= 2:
+            for neighbor_path in list(first_hop_paths):
+                b_links_2, o_links_2 = await fetch_direct_links(neighbor_path)
+                for b in b_links_2:
+                    p = str(b["path"])
+                    if p not in nodes:
+                        nodes[p] = {
+                            "id": p,
+                            "path": p,
+                            "title": b["title"],
+                            "kind": b["kind"],
+                            "isCenter": False,
+                            "unresolved": False,
+                        }
+                    add_edge(p, neighbor_path, "backlink")
+
+                for o in o_links_2:
+                    target_path = o["path"]
+                    if target_path:
+                        tp_str = str(target_path)
+                        if tp_str not in nodes:
+                            target_row = await conn.fetchrow(
+                                "SELECT title, kind FROM documents WHERE path = $1", tp_str
+                            )
+                            nodes[tp_str] = {
+                                "id": tp_str,
+                                "path": tp_str,
+                                "title": target_row["title"] if target_row else tp_str.rsplit("/", 1)[-1],
+                                "kind": target_row["kind"] if target_row else "markdown",
+                                "isCenter": False,
+                                "unresolved": False,
+                            }
+                        add_edge(neighbor_path, tp_str, "outgoing")
+
+    return {
+        "center": path,
+        "depth": depth,
+        "nodes": list(nodes.values()),
+        "edges": edges,
+    }
+

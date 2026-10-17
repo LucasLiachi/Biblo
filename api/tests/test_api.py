@@ -268,3 +268,14 @@ async def test_embedding_settings_are_saved_and_tested(client: httpx.AsyncClient
     assert unreachable.status_code == 502
     disabled = await client.post("/api/settings/embeddings/test", json={**base, "embedding_provider": "none"}, headers=JSON)
     assert disabled.status_code == 400
+
+
+async def test_local_graph_requires_session(client: httpx.AsyncClient) -> None:
+    res = await client.get("/api/graph/local?path=acervo/notas/doc.md")
+    assert res.status_code == 401
+
+
+async def test_local_graph_requires_database_connection(client: httpx.AsyncClient) -> None:
+    res = await client.get("/api/graph/local?path=acervo/notas/doc.md", headers=TOKEN)
+    assert res.status_code == 503
+

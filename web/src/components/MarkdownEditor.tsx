@@ -30,6 +30,7 @@ import {
   List,
   ListChecks,
   ListTree,
+  Network,
   PencilLine,
   Table,
   Workflow,
@@ -39,8 +40,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { extractOutline, toggleTask } from "../lib/markdown";
 import { insideLibrary, libraryOf, stripExtension } from "../lib/paths";
-import type { LinksInfo, OpenDocument, LibraryEntry } from "../types";
+import type { LinksInfo, LocalGraphData, OpenDocument, LibraryEntry } from "../types";
 import { Breadcrumb } from "./Breadcrumb";
+import { LocalGraphView } from "./LocalGraphView";
 import { MarkdownPreview } from "./MarkdownPreview";
 
 type Mode = "edit" | "split" | "preview";
@@ -155,6 +157,11 @@ export function MarkdownEditor({ doc, entries, theme, jumpTo, onChange, onOpenLi
   const [links, setLinks] = useState<LinksInfo | null>(null);
   const [linksError, setLinksError] = useState<string | null>(null);
   const [cursor, setCursor] = useState({ line: 1, col: 1 });
+  const [sideTab, setSideTab] = useState<"outline" | "graph">("outline");
+  const [graphDepth, setGraphDepth] = useState<number>(1);
+  const [graphData, setGraphData] = useState<LocalGraphData | null>(null);
+  const [graphLoading, setGraphLoading] = useState<boolean>(false);
+  const [graphError, setGraphError] = useState<string | null>(null);
 
   // Refs para os callbacks não recriarem o editor a cada render.
   const latest = useRef({ onChange, onOpenLink, entries, path: doc.path });
@@ -273,6 +280,32 @@ export function MarkdownEditor({ doc, entries, theme, jumpTo, onChange, onOpenLi
     };
   }, [doc.path, doc.state, doc.etag]);
 
+  // Grafo local: recarrega quando a aba de grafo está ativa e a nota troca ou é gravada
+  useEffect(() => {
+    if (!showSide || sideTab !== "graph") return;
+    let cancelled = false;
+    setGraphLoading(true);
+    setGraphError(null);
+    api
+      .graphLocal(doc.path, graphDepth)
+      .then((data) => {
+        if (!cancelled) {
+          setGraphData(data);
+          setGraphLoading(false);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setGraphError(err instanceof Error ? err.message : "Falha ao carregar grafo.");
+          setGraphLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showSide, sideTab, doc.path, graphDepth, doc.etag]);
+
+
   const outline = useMemo(() => extractOutline(doc.content), [doc.content]);
   const words = useMemo(() => (doc.content.match(/[\p{L}\p{N}]+/gu) ?? []).length, [doc.content]);
 
@@ -331,53 +364,92 @@ export function MarkdownEditor({ doc, entries, theme, jumpTo, onChange, onOpenLi
 
       <div className="editor-layout">
         {showSide && (
-          <aside className="side-panel" aria-label="Estrutura e conexões">
-            <section>
-              <h3>Estrutura</h3>
-              {outline.length ? (
-                <ul>
-                  {outline.map((item) => (
-                    <li key={`${item.line}-${item.text}`} style={{ paddingLeft: `${(item.level - 1) * 10}px` }}>
-                      <button type="button" onClick={() => view.current && (view.current.dispatch({ selection: { anchor: view.current.state.doc.line(item.line).from }, effects: EditorView.scrollIntoView(view.current.state.doc.line(item.line).from, { y: "start" }) }), view.current.focus())}>
-                        {item.text}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="empty">Sem títulos.</p>
-              )}
-            </section>
-            <section>
-              <h3>Backlinks</h3>
-              {linksError ? (
-                <p className="empty">{linksError}</p>
-              ) : links?.backlinks.length ? (
-                <ul>
-                  {links.backlinks.map((b) => (
-                    <li key={b.path}><button type="button" title={b.path} onClick={() => onOpenPath(b.path)}>{b.title}</button></li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="empty">Nenhuma nota aponta para esta.</p>
-              )}
-            </section>
-            <section>
-              <h3>Links de saída</h3>
-              {links?.outgoing.length ? (
-                <ul>
-                  {links.outgoing.map((o) => (
-                    <li key={o.target}>
-                      <button type="button" className={o.path ? "" : "missing"} title={o.path ?? "Nota ainda não existe: clique para criar"} onClick={() => onOpenLink(o.target)}>
-                        {o.target}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="empty">Sem [[wikilinks]].</p>
-              )}
-            </section>
+          <aside className="side-panel" aria-label="Estrutura e conexões" style={sideTab === "graph" ? { width: "300px" } : undefined}>
+            <div className="view-mode-selector" role="tablist" aria-label="Abas de conexões" style={{ marginBottom: "var(--space-2)" }}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sideTab === "outline"}
+                className={`view-mode-btn ${sideTab === "outline" ? "active" : ""}`}
+                onClick={() => setSideTab("outline")}
+                style={{ flex: 1, justifyContent: "center" }}
+              >
+                <ListTree size={12} aria-hidden="true" />
+                <span className="mode-label">Estrutura</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={sideTab === "graph"}
+                className={`view-mode-btn ${sideTab === "graph" ? "active" : ""}`}
+                onClick={() => setSideTab("graph")}
+                style={{ flex: 1, justifyContent: "center" }}
+              >
+                <Network size={12} aria-hidden="true" />
+                <span className="mode-label">Grafo</span>
+              </button>
+            </div>
+
+            {sideTab === "outline" ? (
+              <>
+                <section>
+                  <h3>Estrutura</h3>
+                  {outline.length ? (
+                    <ul>
+                      {outline.map((item) => (
+                        <li key={`${item.line}-${item.text}`} style={{ paddingLeft: `${(item.level - 1) * 10}px` }}>
+                          <button type="button" onClick={() => view.current && (view.current.dispatch({ selection: { anchor: view.current.state.doc.line(item.line).from }, effects: EditorView.scrollIntoView(view.current.state.doc.line(item.line).from, { y: "start" }) }), view.current.focus())}>
+                            {item.text}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="empty">Sem títulos.</p>
+                  )}
+                </section>
+                <section>
+                  <h3>Backlinks</h3>
+                  {linksError ? (
+                    <p className="empty">{linksError}</p>
+                  ) : links?.backlinks.length ? (
+                    <ul>
+                      {links.backlinks.map((b) => (
+                        <li key={b.path}><button type="button" title={b.path} onClick={() => onOpenPath(b.path)}>{b.title}</button></li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="empty">Nenhuma nota aponta para esta.</p>
+                  )}
+                </section>
+                <section>
+                  <h3>Links de saída</h3>
+                  {links?.outgoing.length ? (
+                    <ul>
+                      {links.outgoing.map((o) => (
+                        <li key={o.target}>
+                          <button type="button" className={o.path ? "" : "missing"} title={o.path ?? "Nota ainda não existe: clique para criar"} onClick={() => onOpenLink(o.target)}>
+                            {o.target}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="empty">Sem [[wikilinks]].</p>
+                  )}
+                </section>
+              </>
+            ) : (
+              <LocalGraphView
+                data={graphData}
+                loading={graphLoading}
+                error={graphError}
+                depth={graphDepth}
+                onDepthChange={setGraphDepth}
+                onOpenPath={onOpenPath}
+                onOpenLink={onOpenLink}
+              />
+            )}
           </aside>
         )}
         <div className={`editor-main ${mode === "split" ? "split" : ""}`}>
