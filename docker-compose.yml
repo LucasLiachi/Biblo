@@ -1,6 +1,6 @@
 # Biblo — Knowledge Studio local-first.
-# Web 127.0.0.1:2010 · API 127.0.0.1:2011 · Postgres só na rede interna (debug: docker-compose.debug.yml).
-# Faixa 20xx conforme ../.ai/CONTEXT.md § 2.
+# Web 127.0.0.1:6110 · API 127.0.0.1:6111 · Postgres só na rede interna (debug: docker-compose.debug.yml).
+# Faixa 61xx conforme ../.ai/CONTEXT.md § 2.
 
 name: biblo
 
@@ -56,7 +56,7 @@ services:
     user: "${BIBLO_UID:-1000}:${BIBLO_GID:-1000}"
     networks: [biblo_net, ailab_net]
     ports:
-      - "127.0.0.1:2011:8000"
+      - "127.0.0.1:6111:8000"
     extra_hosts:
       - "host.docker.internal:host-gateway"  # Ollama rodando no host
     environment: *api-env
@@ -77,7 +77,7 @@ services:
     restart: unless-stopped
     networks: [biblo_net]
     ports:
-      - "127.0.0.1:2010:8080"
+      - "127.0.0.1:6110:8080"
     depends_on:
       biblo_api:
         condition: service_healthy
