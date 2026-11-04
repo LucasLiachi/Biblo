@@ -140,3 +140,25 @@ async def _legacy_index_version(conn: asyncpg.Connection) -> int | None:
         return None
     value = await conn.fetchval("SELECT schema_version FROM public.index_meta WHERE id = 1")
     return int(value) if value is not None else None
+
+
+async def rollback(conn: asyncpg.Connection, version: int, directory: Path = MIGRATIONS_DIR) -> None:
+    """Desfaz a migração `version` com `down/NNNN.sql`. Só a última aplicada, numa transação.
+
+    ⛔ Destrutivo (a reversão da 0002 apaga o schema biblo): só com confirmação humana e backup (Constitution § 8).
+    Não é chamado pela API.
+    """
+    down = directory / "down" / f"{version:04d}.sql"
+    await conn.execute("SELECT pg_advisory_lock($1)", _LOCK_KEY)
+    try:
+        latest = await conn.fetchval("SELECT max(version) FROM public.schema_migrations")
+        if latest != version:
+            raise MigrationError(f"só a última migração aplicada pode ser desfeita (pedida {version:04d}, última {latest})")
+        if not down.is_file():
+            raise MigrationError(f"migração {version:04d} não tem reversão ({down.name} ausente)")
+        async with conn.transaction():
+            await conn.execute("SET LOCAL search_path TO public")
+            await conn.execute(down.read_text(encoding="utf-8"))
+            await conn.execute("DELETE FROM public.schema_migrations WHERE version = $1", version)
+    finally:
+        await conn.execute("SELECT pg_advisory_unlock($1)", _LOCK_KEY)

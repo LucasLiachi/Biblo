@@ -85,7 +85,7 @@ NEW_TABLES = {
     "note_attachments",
     "tags",
     "note_tags",
-    "links",
+    "note_links",
     "taxonomy_areas",
     "taxonomy_subareas",
     "deliveries",
@@ -276,7 +276,39 @@ async def test_legacy_search_path_is_pinned_even_for_role_named_biblo(connect: C
     await db.ensure_schema(conn)
     assert await conn.fetchval("SHOW search_path") == "public"
     assert await conn.fetchval("SELECT 'links'::regclass::text") == "links"  # public.links (sem prefixo = public)
-    assert await conn.fetchval("SELECT 'biblo.links'::regclass::text") == "biblo.links"
+    assert await conn.fetchval("SELECT 'biblo.note_links'::regclass::text") == "biblo.note_links"
+
+
+@needs_db
+async def test_no_table_name_is_shared_between_public_and_biblo(connect: Connect) -> None:
+    conn = await connect()
+    await db.ensure_schema(conn)
+    shared = await conn.fetch(
+        "SELECT p.relname FROM pg_class p JOIN pg_namespace pn ON pn.oid = p.relnamespace AND pn.nspname = 'public'"
+        " JOIN pg_class b ON b.relname = p.relname JOIN pg_namespace bn ON bn.oid = b.relnamespace AND bn.nspname = 'biblo'"
+    )
+    assert [r["relname"] for r in shared] == []
+
+
+@needs_db
+async def test_unpinned_role_biblo_still_resolves_legacy_tables(connect: Connect) -> None:
+    """psql, scripts ou um rollback de código (6f85433) conectam sem search_path fixo: ("$user", public) com $user = biblo."""
+    conn = await connect()
+    await db.ensure_schema(conn)
+    database = await conn.fetchval("SELECT current_database()")
+    raw = await asyncpg.connect(
+        user=settings.DB_USER, password=settings.DB_PASSWORD, host=settings.DB_HOST, port=settings.DB_PORT, database=database
+    )
+    try:
+        assert await raw.fetchval("SHOW search_path") == '"$user", public'
+        assert await raw.fetchval("SELECT current_user") == "biblo"
+        for table in ("links", "chunks", "documents", "index_meta"):
+            schema = await raw.fetchval(
+                "SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = $1::regclass", table
+            )
+            assert schema == "public", table
+    finally:
+        await raw.close()
 
 
 @needs_db
@@ -331,6 +363,47 @@ async def test_failed_migration_rolls_back_whole_file(connect: Connect, tmp_path
         await migrator.migrate(conn, migrator.load_migrations(tmp_path))
     assert await conn.fetchval("SELECT to_regclass('public.t1')") is None
     assert await _versions(conn) == []
+
+
+async def _legacy_structure(conn: asyncpg.Connection) -> dict[str, list[tuple]]:
+    cols = await conn.fetch(
+        "SELECT table_name, column_name, is_nullable, data_type FROM information_schema.columns"
+        " WHERE table_schema = 'public' ORDER BY 1, 2"
+    )
+    cons = await conn.fetch(
+        "SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid) FROM pg_constraint"
+        " WHERE connamespace = 'public'::regnamespace ORDER BY 1, 2"
+    )
+    idx = await conn.fetch("SELECT tablename, indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1, 2")
+    return {"cols": [tuple(r) for r in cols], "cons": [tuple(r) for r in cons], "idx": [tuple(r) for r in idx]}
+
+
+@needs_db
+async def test_down_0002_restores_legacy_index_and_can_reapply(connect: Connect) -> None:
+    conn = await connect()
+    await _legacy_index(conn)
+    await migrator.migrate(conn, migrator.load_migrations()[:1])  # baseline da 0001 só
+    before_struct, before_data = await _legacy_structure(conn), await _snapshot(conn)
+
+    await db.ensure_schema(conn)
+    note = await _note(conn, await _library(conn), None)
+    await conn.execute("INSERT INTO chunks (note_id, ordinal, start_line, end_line, text) VALUES ($1, 0, 1, 1, 'nota')", note)
+
+    await migrator.rollback(conn, 2)
+    assert await _versions(conn) == [1]
+    assert await conn.fetchval("SELECT to_regnamespace('biblo')") is None
+    assert await _legacy_structure(conn) == before_struct
+    assert await _snapshot(conn) == before_data
+
+    assert (await migrator.migrate(conn)).applied == [2]
+    assert await _versions(conn) == [1, 2]
+
+
+@needs_db
+async def test_rollback_only_undoes_the_latest_migration(conn: asyncpg.Connection) -> None:
+    with pytest.raises(migrator.MigrationError, match="0001"):
+        await migrator.rollback(conn, 1)
+    assert await _versions(conn) == [1, 2]
 
 
 # ── Taxonomia e pastas semeadas ────────────────────────────────────────────────────────────────────────────
@@ -529,6 +602,8 @@ async def test_revisions_are_immutable_and_never_cascade(conn: asyncpg.Connectio
     await conn.execute("DELETE FROM biblo.note_revisions WHERE note_id = $1 AND number = 2", note)  # compactação de autosave
     with pytest.raises(asyncpg.ForeignKeyViolationError):  # apagar a nota não leva as revisões junto
         await conn.execute("DELETE FROM biblo.notes WHERE id = $1", note)
+    with pytest.raises(asyncpg.RaiseError, match="imutável"):
+        await conn.execute("TRUNCATE biblo.note_revisions CASCADE")
 
 
 @needs_db
@@ -553,14 +628,14 @@ async def test_links_follow_target_and_source(conn: asyncpg.Connection) -> None:
     lib = await _library(conn)
     a, b = await _note(conn, lib, None, "a"), await _note(conn, lib, None, "b")
     await conn.execute(
-        "INSERT INTO biblo.links (source_note_id, target_key, target_note_id) VALUES ($1, 'b', $2), ($1, 'nada', NULL)", a, b
+        "INSERT INTO biblo.note_links (source_note_id, target_key, target_note_id) VALUES ($1, 'b', $2), ($1, 'nada', NULL)", a, b
     )
     async with conn.transaction():  # apagar de vez só com purge explícito (K4)
         await conn.execute("SET LOCAL biblo.allow_revision_purge = 'on'")
         await conn.execute("DELETE FROM biblo.note_revisions WHERE note_id = $1", b)
         await conn.execute("DELETE FROM biblo.notes WHERE id = $1", b)
     assert await conn.fetchval("SELECT current_setting('biblo.allow_revision_purge', true)") in (None, "")
-    rows = await conn.fetch("SELECT target_key, target_note_id FROM biblo.links ORDER BY 1")
+    rows = await conn.fetch("SELECT target_key, target_note_id FROM biblo.note_links ORDER BY 1")
     assert [tuple(r) for r in rows] == [("b", None), ("nada", None)]  # vira link quebrado, não some
 
 
@@ -579,9 +654,9 @@ async def test_api_client_scopes_and_deliveries(conn: asyncpg.Connection) -> Non
     lib = await _library(conn)
     sql = "INSERT INTO biblo.api_clients (name, token_prefix, token_hash, scopes) VALUES ($1, $2, $3, $4) RETURNING id"
     client = await conn.fetchval(sql, "vegapunk", "vp_12345", "$argon2id$x", ["publicar"])
-    for scopes in (["admin"], [], ["ler", "root"]):
+    for scopes in (["admin"], [], ["ler", "root"], ["ler", "ler"]):
         with pytest.raises(asyncpg.CheckViolationError):
-            await conn.fetchval(sql, f"c{len(scopes)}", f"pfx_{len(scopes)}xxx", f"h{len(scopes)}", scopes)
+            await conn.fetchval(sql, f"c{scopes}", f"pfx_{scopes}", f"h{scopes}", scopes)
     with pytest.raises(asyncpg.UniqueViolationError):
         await conn.fetchval(sql, "athena", "vp_12345", "$argon2id$y", ["ler"])
 
@@ -613,3 +688,17 @@ async def test_audit_log_is_append_only(conn: asyncpg.Connection) -> None:
         await conn.execute("UPDATE biblo.audit_log SET action = 'outra'")
     with pytest.raises(asyncpg.RaiseError, match="imutável"):
         await conn.execute("DELETE FROM biblo.audit_log")
+    with pytest.raises(asyncpg.RaiseError, match="imutável"):
+        await conn.execute("TRUNCATE biblo.audit_log")
+
+
+@needs_db
+async def test_client_with_audit_history_cannot_be_deleted(conn: asyncpg.Connection) -> None:
+    client = await conn.fetchval(
+        "INSERT INTO biblo.api_clients (name, token_prefix, token_hash, scopes)"
+        " VALUES ('c', 'pfx_audit', 'h', '{ler}') RETURNING id"
+    )
+    await conn.execute("INSERT INTO biblo.audit_log (actor, client_id, action) VALUES ('c', $1, 'token.criar')", client)
+    with pytest.raises(asyncpg.ForeignKeyViolationError):  # revogar = active false; apagar perderia a autoria
+        await conn.execute("DELETE FROM biblo.api_clients WHERE id = $1", client)
+    await conn.execute("UPDATE biblo.api_clients SET active = false, revoked_at = now() WHERE id = $1", client)

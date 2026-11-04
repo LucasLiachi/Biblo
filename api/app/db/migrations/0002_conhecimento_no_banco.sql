@@ -2,13 +2,13 @@
 --
 -- Tudo novo fica no schema `biblo` e é sempre referenciado com prefixo. O índice legado (public.documents, chunks,
 -- links, index_meta) continua intacto e em uso pelo indexador atual; a migração dos dados dele para as notas é do
--- KB-T06. Única mudança no legado: public.chunks ganha `note_id` (nulo para os chunks atuais). Reverter:
---   DELETE FROM public.chunks WHERE note_id IS NOT NULL; ALTER TABLE public.chunks DROP COLUMN note_id,
---   DROP CONSTRAINT chunks_one_owner, ALTER COLUMN document_id SET NOT NULL; DROP SCHEMA biblo CASCADE;
--- (o DROP SCHEMA apaga conhecimento: ação destrutiva, Constitution § 8.)
+-- KB-T06. Única mudança no legado: public.chunks ganha `note_id` (nulo para os chunks atuais).
+-- Reverter: `migrator.rollback(conn, 2)`, que roda down/0002.sql (testado). Apaga o conhecimento do schema biblo:
+-- ação destrutiva, Constitution § 8.
 --
--- A API fixa search_path = public (app/db SERVER_SETTINGS): o role da produção se chama `biblo`, e o padrão
--- ("$user", public) faria biblo.links esconder public.links.
+-- Nenhum nome de tabela/índice/sequência do schema biblo repete um de public (teste). O role da produção se chama
+-- `biblo` e o search_path padrão é ("$user", public): psql, scripts ou um rollback de código resolvem `links`,
+-- `chunks` e `documents` sem prefixo, e precisam continuar caindo em public. A API ainda fixa search_path = public.
 -- Não edite depois de aplicado: mudança nova = arquivo novo.
 
 CREATE SCHEMA biblo;
@@ -39,6 +39,10 @@ BEGIN
     END IF;
     RETURN OLD;
 END $$;
+
+CREATE FUNCTION biblo.has_no_duplicates(items TEXT[]) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+    SELECT count(*) = count(DISTINCT x) FROM unnest(items) AS x
+$$;
 
 -- ── Taxonomia (CONTRATO § 7; pastas do § 3) ────────────────────────────────────────────────────────────────
 
@@ -202,6 +206,8 @@ CREATE TABLE biblo.note_revisions (
     kind TEXT NOT NULL CHECK (kind IN ('autosave', 'manual', 'nomeada', 'restauracao', 'entrega')),
     label TEXT,
     message TEXT,
+    -- Um autosave apontado por restored_from_id não é compactável (o FK recusa o DELETE): a compactação do
+    -- KB-T03 precisa pular esses autosaves.
     restored_from_id UUID REFERENCES biblo.note_revisions (id) ON DELETE RESTRICT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (note_id, number),
@@ -217,6 +223,8 @@ ALTER TABLE biblo.notes ADD CONSTRAINT notes_current_revision_exists FOREIGN KEY
 
 CREATE TRIGGER note_revisions_immutable BEFORE UPDATE OR DELETE ON biblo.note_revisions
     FOR EACH ROW EXECUTE FUNCTION biblo.guard_revision();
+CREATE TRIGGER note_revisions_no_truncate BEFORE TRUNCATE ON biblo.note_revisions
+    FOR EACH STATEMENT EXECUTE FUNCTION biblo.forbid_change();
 
 -- ── Anexos (K1: no banco, até 50 MB por arquivo) ───────────────────────────────────────────────────────────
 
@@ -260,14 +268,14 @@ CREATE TABLE biblo.note_tags (
 CREATE INDEX idx_note_tags_tag ON biblo.note_tags (tag_id);
 
 -- Wikilinks resolvidos. target_note_id NULL = link quebrado; se o alvo some, o link vira quebrado (não some).
-CREATE TABLE biblo.links (
+CREATE TABLE biblo.note_links (
     source_note_id UUID NOT NULL REFERENCES biblo.notes (id) ON DELETE CASCADE,
     target_key TEXT NOT NULL CHECK (target_key <> ''),
     target_note_id UUID REFERENCES biblo.notes (id) ON DELETE SET NULL,
     PRIMARY KEY (source_note_id, target_key)
 );
-CREATE INDEX idx_links_target_key ON biblo.links (target_key);
-CREATE INDEX idx_links_target_note ON biblo.links (target_note_id) WHERE target_note_id IS NOT NULL;
+CREATE INDEX idx_note_links_target_key ON biblo.note_links (target_key);
+CREATE INDEX idx_note_links_target_note ON biblo.note_links (target_note_id) WHERE target_note_id IS NOT NULL;
 
 -- Chunks (índice de busca/RAG) passam a poder apontar para uma nota. Os atuais seguem em document_id até o KB-T06.
 ALTER TABLE public.chunks ALTER COLUMN document_id DROP NOT NULL;
@@ -287,6 +295,7 @@ CREATE TABLE biblo.api_clients (
     token_hash TEXT NOT NULL UNIQUE,
     scopes TEXT[] NOT NULL CHECK (
         cardinality(scopes) >= 1 AND scopes <@ ARRAY['ler', 'publicar', 'escrever']::TEXT[] AND array_position(scopes, NULL) IS NULL
+        AND biblo.has_no_duplicates(scopes)
     ),
     active BOOLEAN NOT NULL DEFAULT true,
     revoked_at TIMESTAMPTZ,
@@ -327,11 +336,12 @@ CREATE TABLE biblo.deliveries (
 CREATE INDEX idx_deliveries_created ON biblo.deliveries (created_at DESC);
 CREATE INDEX idx_deliveries_note ON biblo.deliveries (note_id);
 
--- Só acréscimo. `actor` guarda o nome legível (sessão humana ou cliente) mesmo se o cliente deixar de existir.
+-- Só acréscimo (UPDATE, DELETE e TRUNCATE bloqueados). Cliente com auditoria não pode ser apagado: revogar é
+-- active = false (SET NULL seria um UPDATE aqui, bloqueado pelo trigger).
 CREATE TABLE biblo.audit_log (
     id BIGSERIAL PRIMARY KEY,
     actor TEXT NOT NULL CHECK (btrim(actor) <> ''),
-    client_id UUID REFERENCES biblo.api_clients (id) ON DELETE SET NULL,
+    client_id UUID REFERENCES biblo.api_clients (id) ON DELETE RESTRICT,
     action TEXT NOT NULL CHECK (btrim(action) <> ''),
     target_type TEXT,
     target_id TEXT,
@@ -343,6 +353,8 @@ CREATE INDEX idx_audit_log_target ON biblo.audit_log (target_type, target_id);
 
 CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE ON biblo.audit_log
     FOR EACH ROW EXECUTE FUNCTION biblo.forbid_change();
+CREATE TRIGGER audit_log_no_truncate BEFORE TRUNCATE ON biblo.audit_log
+    FOR EACH STATEMENT EXECUTE FUNCTION biblo.forbid_change();
 
 CREATE TRIGGER libraries_touch BEFORE UPDATE ON biblo.libraries FOR EACH ROW EXECUTE FUNCTION biblo.touch_updated_at();
 CREATE TRIGGER folders_touch BEFORE UPDATE ON biblo.folders FOR EACH ROW EXECUTE FUNCTION biblo.touch_updated_at();
