@@ -1,5 +1,11 @@
--- Schema do índice do Biblo (versão 3). Aplicado pela API em app/db.py.
+-- 0001: índice do Biblo como era o app/schema.sql (versão 3 do índice), agora como migração versionada (KB-T01).
 -- Tudo aqui é derivado de ./bibliotecas e pode ser apagado: o indexador reconstrói.
+-- Bancos que já tinham este schema (index_meta.schema_version = 3, sem schema_migrations) são marcados como
+-- "baseline" pelo app/db/migrator.py sem rodar este arquivo: o índice existente é preservado.
+-- Não edite depois de aplicado: o migrador recusa checksum diferente. Mudança nova = arquivo novo.
+
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS unaccent;
 
 DO $$
 BEGIN
