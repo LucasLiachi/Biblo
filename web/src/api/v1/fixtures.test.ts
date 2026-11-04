@@ -1,7 +1,19 @@
 import { describe, expect, it } from "vitest";
 
 import { createFixtures, FIXTURE_IDS, TAXONOMY } from "./fixtures";
-import { REVISION_TYPES } from "./types";
+import { REVISION_TYPES, type Note } from "./types";
+import { parseWikilinks } from "./wiki";
+
+/** Resolução de wikilink como a API faz: slug ou título, só na mesma biblioteca. */
+function resolveIn(notes: Note[], from: Note, target: string): Note | undefined {
+  const k = target.toLowerCase();
+  const pool = notes.filter((n) => n.library_id === from.library_id && n.status === "ativa");
+  return pool.find((n) => n.slug.toLowerCase() === k) ?? pool.find((n) => n.title.toLowerCase() === k);
+}
+
+const words = (text: string) => text.split(/\s+/).filter(Boolean).length;
+
+const ID = FIXTURE_IDS;
 
 describe("fixtures", () => {
   it("são deterministas (duas chamadas dão o mesmo resultado e são cópias)", () => {
@@ -66,5 +78,56 @@ describe("fixtures", () => {
       expect(rev.author).toBe("vegapunk");
     }
     expect(f.clients.map((c) => c.name)).toEqual(["vegapunk", "athena", "antigo"]);
+  });
+
+  describe("propriedades usadas pelo ED-T10 (saúde do conhecimento)", () => {
+    const f = createFixtures();
+    const byId = (id: string) => f.notes.find((n) => n.id === id)!;
+    const edges = f.notes.flatMap((n) =>
+      parseWikilinks(n.body)
+        .map((l) => resolveIn(f.notes, n, l.target))
+        .filter((t): t is Note => !!t && t.id !== n.id)
+        .map((t) => [n.id, t.id] as const),
+    );
+
+    it("a órfã não tem links de entrada nem de saída", () => {
+      expect(edges.filter(([a, b]) => a === ID.orphan || b === ID.orphan)).toEqual([]);
+    });
+
+    it("a armadilha: [[Epistemologia]] em rascunhos não desorfana a nota da second-brain", () => {
+      const ideas = byId(ID.ideas);
+      expect(ideas.library_id).not.toBe(byId(ID.orphan).library_id);
+      expect(parseWikilinks(ideas.body).map((l) => l.target)).toContain(byId(ID.orphan).title);
+      expect(resolveIn(f.notes, ideas, byId(ID.orphan).title)).toBeUndefined();
+    });
+
+    it("longNote passa de 800 palavras (CONTRATO § 4) e as demais da second-brain não", () => {
+      expect(words(byId(ID.longNote).body)).toBeGreaterThan(800);
+      const others = f.notes.filter((n) => n.library_id === ID.secondBrain && n.id !== ID.longNote);
+      expect(others.every((n) => words(n.body) <= 800)).toBe(true);
+    });
+
+    it("leadership não tem fontes; as demais da second-brain têm", () => {
+      expect(byId(ID.leadership).frontmatter.fontes).toEqual([]);
+      const others = f.notes.filter((n) => n.library_id === ID.secondBrain && n.id !== ID.leadership);
+      expect(others.every((n) => (n.frontmatter.fontes as unknown[]).length > 0)).toBe(true);
+    });
+
+    it("ragDuplicate existe, na mesma subárea e com as mesmas tags do RAG", () => {
+      const dup = byId(ID.ragDuplicate);
+      const rag = byId(ID.rag);
+      expect(dup).toBeDefined();
+      expect([dup.area, dup.subarea]).toEqual([rag.area, rag.subarea]);
+      expect(dup.tags).toEqual(rag.tags);
+      expect(dup.id).not.toBe(rag.id);
+    });
+
+    it("um link quebrado na second-brain e uma nota fora da taxonomia em rascunhos", () => {
+      const broken = f.notes.flatMap((n) => parseWikilinks(n.body).filter((l) => !resolveIn(f.notes, n, l.target)).map((l) => [n.id, l.target]));
+      expect(broken).toContainEqual([ID.transformers, ID.brokenTarget]);
+      const out = byId(ID.outOfTaxonomy);
+      const area = TAXONOMY.areas.find((a) => a.code === out.area);
+      expect(area?.subareas.some((s) => s.code === out.subarea)).toBe(false);
+    });
   });
 });

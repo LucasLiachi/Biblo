@@ -25,12 +25,13 @@ const tree = await apiV1.libraries.tree(libraryId);
 ```
 
 Opções: `baseUrl` (padrão `/api/v1`), `fetch` (injetável) e `sessionUrl` (`null` desliga a sessão).
+Todo método de leitura (GET) aceita, por último, `{ signal }` para cancelar (`AbortController`).
 
 ### Grupos de métodos
 
 | Grupo | Métodos |
 | :--- | :--- |
-| `notes` | `list(query)` → `Page<NoteSummary>` · `get(id)` · `create(input)` · `update(id, patch, revision, save)` · `archive(id, revision)` · `move(id, {folder_id}, revision)` · `rename(id, {slug, title?, dry_run?}, revision)` |
+| `notes` | `list(query)` → `Page<NoteSummary>` (sem `status` = só `ativa`) · `get(id)` · `create(input)` · `update(id, patch, revision, save)` · `archive(id, revision)` · `unarchive(id, revision)` · `move(id, {folder_id}, revision)` · `rename(id, {slug, title?, dry_run?}, revision)` |
 | `revisions` | `list(noteId)` · `get(revisionId)` · `diff(noteId, from, to)` · `restore(noteId, revisionId, revision)` |
 | `folders` | `list(libraryId)` · `create` · `update(id, {name?, parent_id?})` · `delete(id)` |
 | `libraries` | `list` · `get` · `create` · `tree(id)` |
@@ -45,7 +46,31 @@ Opções: `baseUrl` (padrão `/api/v1`), `fetch` (injetável) e `sessionUrl` (`n
 `update(id, patch, revision, save)`: `save` é `{type: "autosave"}`, `{type: "manual", message?}` ou
 `{type: "nomeada", label, message?}`. `restauracao` vem de `revisions.restore` e `entrega` só do Vegapunk.
 "Descartar alterações": `lastNonAutosave(await revisions.list(id))` e restaure essa revisão (ou só recarregue).
-"Desfazer" entrega: `undoTarget(delivery)` dá a revisão a restaurar (`null` em `criar`).
+
+**Compactação de autosave é do servidor** (autosaves com mais de 24 h entre duas revisões não-autosave viram um só).
+O front não depende dela: não conte com a numeração nem com a presença de autosaves antigos no histórico;
+referencie revisões pelo `id` que a API devolveu.
+
+| Ação | Revisão criada | Autor |
+| :--- | :--- | :--- |
+| Autosave / Salvar / Salvar versão | `autosave` / `manual` / `nomeada` | `humano` |
+| Restaurar | `restauracao` (a nota continua no status em que estava) | `humano` |
+| Arquivar, desarquivar, mover, renomear | `manual` (o corpo pode não mudar, mas a `current_revision` muda) | `humano` |
+| Wikilinks atualizados em **outras** notas por um rename | `manual`, uma por nota afetada | `sistema` |
+| Entrega do Vegapunk | `entrega` | `vegapunk` |
+
+Todas mudam a `current_revision`: depois de qualquer uma, use o `current_revision` da nota devolvida no próximo `If-Match`.
+Um rename também muda a `current_revision` das notas que linkavam para ela (as abas abertas dessas notas recebem 409).
+
+**Nota arquivada** só aceita leitura, `revisions.restore` e `notes.unarchive`. `update`, `move`, `rename` e `archive`
+sobre ela dão `ConflictError` com mensagem "nota arquivada". `unarchive` numa nota ativa também dá 409.
+
+**"Desfazer" entrega**: `undoTarget(delivery)` devolve a ação, nunca `null`:
+- `revisar` → `{action: "restaurar", note_id, revision_id}`: chame `revisions.restore(note_id, revision_id, rev)`;
+- `criar` → `{action: "arquivar", note_id, requires_confirmation: true}`: peça confirmação ao humano e chame `notes.archive`.
+
+**Wikilinks resolvem só dentro da mesma biblioteca.** `[[Epistemologia]]` em `rascunhos` não aponta para a
+`Epistemologia` da `second-brain` (é link quebrado lá); `links.resolve` sempre recebe a biblioteca.
 
 ### Concorrência e erros
 
@@ -56,16 +81,20 @@ Toda escrita sobre nota existente manda `If-Match: "<current_revision>"` (o núm
 | 401 | `UnauthorizedError` | (a sessão é renovada uma vez antes de lançar) |
 | 403 | `ForbiddenError` | `message` (ex.: escopo sem permissão) |
 | 404 | `NotFoundError` | |
-| 409 | `ConflictError` | `current: NoteRevision \| null` (a revisão atual, para o `ConflictModal`), `sentRevision` |
-| 413 | `PayloadTooLargeError` | também lançado no cliente para anexo > 50 MB (K1), sem chamar a API |
+| 409 | `ConflictError` (alias `ConflictErrorV1`) | `current: NoteRevision \| null` (a revisão atual, para o `ConflictModal`), `sentRevision` |
+| 413 | `PayloadTooLargeError` | também lançado no cliente para anexo > 50 MB (K1), em `attachments.upload` e nos `attachments` de `importMarkdown`, sem chamar a API |
 | 422 | `ValidationError` | `fields: {field, message, type?}[]` (`field` sem `body.`, ex.: `frontmatter.tipo`), `messageFor(field)` |
 | outros | `ApiV1Error` | `status`, `detail` cru |
+
+> **Dois `ConflictError`.** O cliente de arquivos (`api/client.ts`) tem um `ConflictError` diferente (`theirs`,
+> `theirsEtag`). Enquanto os dois convivem, importe o do v1 como **`ConflictErrorV1`** (mesma classe) e o
+> `instanceof` certo para cada cliente. O ED-T11 remove o antigo.
 
 ```ts
 try {
   note = await api.notes.update(note.id, { body }, note.current_revision, { type: "manual" });
 } catch (e) {
-  if (e instanceof ConflictError) openConflictModal(body, e.current);
+  if (e instanceof ConflictErrorV1) openConflictModal(body, e.current);
   else if (e instanceof ValidationError) setFieldError("area", e.messageFor("area"));
   else throw e;
 }
@@ -103,6 +132,7 @@ expect(mock.calls.filter((c) => c.method === "PATCH").map((c) => c.body.save.typ
 | `transformers` linka `attention` (com apelido), `embeddings#Definição` e `nota-inexistente` (quebrado); embute `diagrama-transformers.png` | wikilinks, grafo, anexos |
 | `rag` cita "embeddings vetoriais" sem link | menções (CA2) |
 | `ragDuplicate` (possível duplicata), `orphan` (órfã), `leadership` (sem fonte), `longNote` (> 800 palavras), `outOfTaxonomy` (SOC/XYZ em `rascunhos`) | saúde (CA8) |
+| `ideias-soltas` (rascunhos) escreve `[[Epistemologia]]` | armadilha: não pode desorfanar a nota da `second-brain` (links não cruzam bibliotecas). Essas propriedades têm teste em `fixtures.test.ts` |
 | `hostile`: `<script>`, `onerror`, `javascript:`, `data:` e imagem externa, entregue pelo Vegapunk | segurança (CA9) |
 | entregas `deliveryCriar` (hostile, r1) e `deliveryRevisar` (pgvector r2, anterior r1) | entregas (CA6) |
 | 3 anexos (png, pdf, excalidraw); clientes `vegapunk`, `athena`, `antigo` (revogado) | anexos, configurações |
@@ -117,7 +147,11 @@ aqui (e nos testes deste diretório), não nos componentes:
 - `If-Match: "<número da revisão>"`; 409 → `{"detail": {"message": "...", "current": NoteRevision}}`; sem `If-Match` → 428.
 - 422 no formato do FastAPI (`detail: [{loc, msg, type}]`), com mensagens em pt-BR; `loc` do CONTRATO: `slug`, `area`,
   `subarea`, `frontmatter.<campo>`.
-- `PATCH /notes/{id}` com `{...campos, save: SaveOption}`; `DELETE /notes/{id}` arquiva e devolve a nota.
+- `If-Match` só em escrita sobre nota existente (PATCH, DELETE, move, rename, restore, unarchive); criação de nota, pastas,
+  bibliotecas, clientes e importação não levam o cabeçalho.
+- `PATCH /notes/{id}` com `{...campos, save: SaveOption}`; `DELETE /notes/{id}` arquiva e devolve a nota;
+  `POST /notes/{id}/unarchive` desarquiva (proposta deste ticket: a spec diz "desarquivar" sem fixar a rota).
+- `GET /notes` sem `status` → só `ativa`; `status=arquivada` lista as arquivadas.
 - `POST /notes/{id}/rename` com `dry_run` devolve `{note, updated_links, affected_notes, dry_run}` sem gravar.
 - `GET /notes` → `{items, total}`; `GET /notes/{id}/links` → `{outgoing}`; `GET /notes/{id}/backlinks` → `{backlinks, mentions}`;
   `GET /links/resolve?library_id&target`; `GET /graph/local?note_id&depth`; `GET /graph?library_id&area&tag`.

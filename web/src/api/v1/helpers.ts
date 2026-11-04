@@ -9,9 +9,17 @@ export function lastNonAutosave<T extends RevisionSummary>(revisions: readonly T
   return sorted.find((r) => r.type !== "autosave") ?? null;
 }
 
-/** "Desfazer" de uma entrega: restaurar a revisão anterior. Entrega `criar` não tem anterior (arquivar a nota). */
-export function undoTarget(delivery: Pick<Delivery, "previous_revision_id">): Id | null {
-  return delivery.previous_revision_id;
+export type UndoAction =
+  /** `revisar`: restaurar a revisão anterior à entrega (`revisions.restore`), que vira uma revisão `restauracao`. */
+  | { action: "restaurar"; note_id: Id; revision_id: Id }
+  /** `criar`: não há revisão anterior; desfazer = arquivar a nota (`notes.archive`), depois de o humano confirmar. */
+  | { action: "arquivar"; note_id: Id; requires_confirmation: true };
+
+/** O que o botão "Desfazer" de uma entrega deve fazer (contrato da spec do banco). */
+export function undoTarget(delivery: Pick<Delivery, "type" | "note_id" | "previous_revision_id">): UndoAction {
+  if (delivery.type === "revisar" && delivery.previous_revision_id)
+    return { action: "restaurar", note_id: delivery.note_id, revision_id: delivery.previous_revision_id };
+  return { action: "arquivar", note_id: delivery.note_id, requires_confirmation: true };
 }
 
 /** Valor do cabeçalho `If-Match` para uma revisão (ETag forte: número entre aspas). */

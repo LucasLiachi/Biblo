@@ -87,6 +87,11 @@ function filenameFrom(disposition: string | null, fallback: string): string {
   return plain ? plain[1] : fallback;
 }
 
+/** Trava de 50 MB por anexo (K1), antes de mandar qualquer byte. */
+function checkSize(file: File) {
+  if (file.size > MAX_ATTACHMENT_BYTES) throw new PayloadTooLargeError(`"${file.name}" passa de 50 MB.`);
+}
+
 /** Cliente tipado da API v1. Crie um por aplicação (ou um por teste, com o mock). */
 export function createApiV1(options: ApiV1Options = {}) {
   const base = (options.baseUrl ?? "/api/v1").replace(/\/$/, "");
@@ -148,13 +153,15 @@ export function createApiV1(options: ApiV1Options = {}) {
     notes: {
       list: (query: NoteListQuery = {}, opts: CallOptions = {}) =>
         json<Page<NoteSummary>>("/notes", { query: { ...query }, signal: opts.signal }),
-      get: (id: Id) => json<Note>(`/notes/${seg(id)}`),
+      get: (id: Id, opts: CallOptions = {}) => json<Note>(`/notes/${seg(id)}`, { signal: opts.signal }),
       create: (input: NoteCreate) => post<Note>("/notes", input),
       /** Grava uma revisão nova com o tipo de `save` (§ 3.3). 409 → `ConflictError`. */
       update: (id: Id, patch: NotePatch, revision: number, save: SaveOption) =>
         json<Note>(`/notes/${seg(id)}`, { method: "PATCH", json: { ...patch, save }, revision }),
       /** DELETE = arquivar (K4). Apagar de vez não existe na interface. */
       archive: (id: Id, revision: number) => json<Note>(`/notes/${seg(id)}`, { method: "DELETE", revision }),
+      /** Volta a nota arquivada para `ativa` (revisão `manual`). 409 se ela não estiver arquivada. */
+      unarchive: (id: Id, revision: number) => json<Note>(`/notes/${seg(id)}/unarchive`, { method: "POST", revision }),
       move: (id: Id, input: { folder_id: Id | null }, revision: number) =>
         post<Note>(`/notes/${seg(id)}/move`, input, revision),
       /** Use `dry_run: true` para o diálogo mostrar a contagem antes de confirmar. */
@@ -163,35 +170,37 @@ export function createApiV1(options: ApiV1Options = {}) {
     },
 
     revisions: {
-      list: (noteId: Id) => json<RevisionSummary[]>(`/notes/${seg(noteId)}/revisions`),
-      get: (revisionId: Id) => json<NoteRevision>(`/revisions/${seg(revisionId)}`),
-      diff: (noteId: Id, from: number, to: number) =>
-        json<NoteDiff>(`/notes/${seg(noteId)}/diff`, { query: { from, to } }),
+      list: (noteId: Id, opts: CallOptions = {}) =>
+        json<RevisionSummary[]>(`/notes/${seg(noteId)}/revisions`, { signal: opts.signal }),
+      get: (revisionId: Id, opts: CallOptions = {}) =>
+        json<NoteRevision>(`/revisions/${seg(revisionId)}`, { signal: opts.signal }),
+      diff: (noteId: Id, from: number, to: number, opts: CallOptions = {}) =>
+        json<NoteDiff>(`/notes/${seg(noteId)}/diff`, { query: { from, to }, signal: opts.signal }),
       /** Cria uma revisão `restauracao` (nunca reescreve o histórico). */
       restore: (noteId: Id, revisionId: Id, revision: number) =>
         json<Note>(`/notes/${seg(noteId)}/restore/${seg(revisionId)}`, { method: "POST", revision }),
     },
 
     folders: {
-      list: (libraryId: Id) => json<Folder[]>("/folders", { query: { library_id: libraryId } }),
+      list: (libraryId: Id, opts: CallOptions = {}) =>
+        json<Folder[]>("/folders", { query: { library_id: libraryId }, signal: opts.signal }),
       create: (input: FolderCreate) => post<Folder>("/folders", input),
       update: (id: Id, input: FolderUpdate) => json<Folder>(`/folders/${seg(id)}`, { method: "PATCH", json: input }),
       delete: (id: Id) => json<void>(`/folders/${seg(id)}`, { method: "DELETE" }),
     },
 
     libraries: {
-      list: () => json<Library[]>("/libraries"),
-      get: (id: Id) => json<Library>(`/libraries/${seg(id)}`),
+      list: (opts: CallOptions = {}) => json<Library[]>("/libraries", { signal: opts.signal }),
+      get: (id: Id, opts: CallOptions = {}) => json<Library>(`/libraries/${seg(id)}`, { signal: opts.signal }),
       create: (input: LibraryCreate) => post<Library>("/libraries", input),
-      tree: (id: Id) => json<LibraryTree>(`/libraries/${seg(id)}/tree`),
+      tree: (id: Id, opts: CallOptions = {}) => json<LibraryTree>(`/libraries/${seg(id)}/tree`, { signal: opts.signal }),
     },
 
     attachments: {
-      list: (query: AttachmentQuery = {}) => json<Attachment[]>("/attachments", { query: { ...query } }),
+      list: (query: AttachmentQuery = {}, opts: CallOptions = {}) =>
+        json<Attachment[]>("/attachments", { query: { ...query }, signal: opts.signal }),
       async upload(file: File, meta: { library_id: Id; note_id?: Id; name?: string }): Promise<Attachment> {
-        if (file.size > MAX_ATTACHMENT_BYTES) {
-          throw new PayloadTooLargeError(`"${file.name}" passa de 50 MB.`);
-        }
+        checkSize(file);
         const form = new FormData();
         form.append("file", file);
         form.append("library_id", meta.library_id);
@@ -204,19 +213,25 @@ export function createApiV1(options: ApiV1Options = {}) {
     },
 
     tags: {
-      list: (query: { library_id?: Id } = {}) => json<TagCount[]>("/tags", { query: { ...query } }),
+      list: (query: { library_id?: Id } = {}, opts: CallOptions = {}) =>
+        json<TagCount[]>("/tags", { query: { ...query }, signal: opts.signal }),
     },
 
     links: {
-      outgoing: (noteId: Id) => json<NoteLinks>(`/notes/${seg(noteId)}/links`),
-      backlinks: (noteId: Id) => json<NoteBacklinks>(`/notes/${seg(noteId)}/backlinks`),
-      resolve: (libraryId: Id, target: string) =>
-        json<LinkResolution>("/links/resolve", { query: { library_id: libraryId, target } }),
+      outgoing: (noteId: Id, opts: CallOptions = {}) =>
+        json<NoteLinks>(`/notes/${seg(noteId)}/links`, { signal: opts.signal }),
+      backlinks: (noteId: Id, opts: CallOptions = {}) =>
+        json<NoteBacklinks>(`/notes/${seg(noteId)}/backlinks`, { signal: opts.signal }),
+      /** Resolve só dentro da biblioteca informada (wikilinks não cruzam bibliotecas). */
+      resolve: (libraryId: Id, target: string, opts: CallOptions = {}) =>
+        json<LinkResolution>("/links/resolve", { query: { library_id: libraryId, target }, signal: opts.signal }),
     },
 
     graph: {
-      local: (noteId: Id, depth: 1 | 2 = 1) => json<GraphV1>("/graph/local", { query: { note_id: noteId, depth } }),
-      global: (query: GlobalGraphQuery = {}) => json<GraphV1>("/graph", { query: { ...query } }),
+      local: (noteId: Id, depth: 1 | 2 = 1, opts: CallOptions = {}) =>
+        json<GraphV1>("/graph/local", { query: { note_id: noteId, depth }, signal: opts.signal }),
+      global: (query: GlobalGraphQuery = {}, opts: CallOptions = {}) =>
+        json<GraphV1>("/graph", { query: { ...query }, signal: opts.signal }),
     },
 
     search: {
@@ -225,14 +240,16 @@ export function createApiV1(options: ApiV1Options = {}) {
     },
 
     deliveries: {
-      list: (query: DeliveryQuery = {}) => json<Delivery[]>("/deliveries", { query: { ...query } }),
+      list: (query: DeliveryQuery = {}, opts: CallOptions = {}) =>
+        json<Delivery[]>("/deliveries", { query: { ...query }, signal: opts.signal }),
     },
 
     taxonomy: {
-      get: () => json<Taxonomy>("/taxonomy"),
+      get: (opts: CallOptions = {}) => json<Taxonomy>("/taxonomy", { signal: opts.signal }),
     },
 
     async importMarkdown(input: MarkdownImportInput): Promise<ImportReport> {
+      for (const f of input.attachments ?? []) checkSize(f);
       const form = new FormData();
       form.append("library_id", input.library_id);
       if (input.folder_id) form.append("folder_id", input.folder_id);
@@ -247,7 +264,7 @@ export function createApiV1(options: ApiV1Options = {}) {
     },
 
     clients: {
-      list: () => json<ApiClient[]>("/clients"),
+      list: (opts: CallOptions = {}) => json<ApiClient[]>("/clients", { signal: opts.signal }),
       /** O token em claro só vem nesta resposta. */
       create: (input: ApiClientCreate) => post<ApiClientCreated>("/clients", input),
       revoke: (id: Id) => json<void>(`/clients/${seg(id)}`, { method: "DELETE" }),

@@ -81,8 +81,9 @@ describe("mock server: leitura", () => {
     const list = await api.deliveries.list();
     expect(list.map((d) => d.type)).toEqual(["revisar", "criar"]); // mais recente primeiro
     const revisar = list[0];
-    expect(undoTarget(revisar)).toBe(revisar.previous_revision_id);
-    expect(undoTarget(list[1])).toBeNull();
+    expect(undoTarget(revisar)).toEqual({ action: "restaurar", note_id: ID.pgvector, revision_id: revisar.previous_revision_id });
+    // desfazer `criar` = arquivar a nota, com confirmação (não um null silencioso)
+    expect(undoTarget(list[1])).toEqual({ action: "arquivar", note_id: ID.hostile, requires_confirmation: true });
   });
 
   it("anexos com uso e conteúdo", async () => {
@@ -225,6 +226,60 @@ describe("mock server: escrita, revisões e conflito", () => {
     note = await api.notes.archive(note.id, note.current_revision);
     expect(note.status).toBe("arquivada");
     expect((await api.notes.list({ status: "ativa" })).items.map((n) => n.id)).not.toContain(note.id);
+  });
+
+  it("arquivar, mover e renomear criam revisão manual do humano; links do rename são do sistema", async () => {
+    let note = await api.notes.get(ID.attention);
+    note = await api.notes.move(note.id, { folder_id: ID.folderTecDev }, note.current_revision);
+    const renamed = await api.notes.rename(note.id, { slug: "2026-06-01_TEC_IA_CORE_atencao_v02" }, note.current_revision);
+    note = await api.notes.archive(renamed.note.id, renamed.note.current_revision);
+    const revs = await api.revisions.list(note.id);
+    expect(revs.slice(-3).map((r) => [r.type, r.author])).toEqual([
+      ["manual", "humano"],
+      ["manual", "humano"],
+      ["manual", "humano"],
+    ]);
+    const t = await api.revisions.list(ID.transformers);
+    expect([t.at(-1)!.type, t.at(-1)!.author]).toEqual(["manual", "sistema"]);
+  });
+
+  it("GET /notes sem status devolve só ativas; status=arquivada lista as arquivadas", async () => {
+    const n = await api.notes.get(ID.embeddings);
+    await api.notes.archive(n.id, n.current_revision);
+    expect((await api.notes.list()).items.map((x) => x.id)).not.toContain(n.id);
+    expect((await api.notes.list({ status: "arquivada" })).items.map((x) => x.id)).toEqual([n.id]);
+  });
+
+  it("nota arquivada só aceita leitura, restaurar e desarquivar", async () => {
+    let n = await api.notes.get(ID.embeddings);
+    n = await api.notes.archive(n.id, n.current_revision);
+    const rev = n.current_revision;
+    for (const attempt of [
+      () => api.notes.update(n.id, { body: "x" }, rev, { type: "manual" }),
+      () => api.notes.move(n.id, { folder_id: ID.folderTecDev }, rev),
+      () => api.notes.rename(n.id, { slug: "2026-06-11_TEC_IA_CORE_outro_v01" }, rev),
+      () => api.notes.archive(n.id, rev),
+    ]) {
+      const err = await attempt().catch((e) => e);
+      expect(err).toBeInstanceOf(ConflictError);
+      expect(err.message).toMatch(/nota arquivada/i);
+    }
+    expect((await api.notes.get(n.id)).status).toBe("arquivada");
+    const restored = await api.revisions.restore(n.id, `${n.id}-r1`, rev);
+    expect(restored.status).toBe("arquivada");
+    const back = await api.notes.unarchive(n.id, restored.current_revision);
+    expect(back.status).toBe("ativa");
+    expect((await api.revisions.list(n.id)).at(-1)).toMatchObject({ type: "manual", author: "humano" });
+    await expect(api.notes.unarchive(n.id, back.current_revision)).rejects.toBeInstanceOf(ConflictError);
+  });
+
+  it("wikilinks resolvem só dentro da mesma biblioteca", async () => {
+    // `ideias-soltas` (rascunhos) escreve [[Epistemologia]], que existe só na second-brain
+    const out = await api.links.outgoing(ID.ideas);
+    expect(out.outgoing.find((l) => l.target_key === "Epistemologia")?.target_note_id).toBeNull();
+    expect((await api.links.backlinks(ID.orphan)).backlinks).toEqual([]);
+    expect((await api.links.resolve(ID.rascunhos, "Epistemologia")).note_id).toBeNull();
+    expect((await api.links.resolve(ID.secondBrain, "Epistemologia")).note_id).toBe(ID.orphan);
   });
 
   it("pastas: criar, renomear (atualiza caminhos) e apagar", async () => {

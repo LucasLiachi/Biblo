@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { createApiV1 } from "./client";
+import * as v1 from "./index";
 import {
   ApiV1Error,
   ConflictError,
@@ -18,6 +19,7 @@ interface Call {
   headers: Headers;
   body: BodyInit | null | undefined;
   credentials?: RequestCredentials;
+  signal?: AbortSignal | null;
 }
 
 /** fetch falso que grava as chamadas e responde com a fila de respostas (a sessão responde 200 sempre). */
@@ -33,6 +35,7 @@ function recorder(...responses: Array<Response | (() => Response)>) {
       headers: new Headers(init.headers),
       body: init.body,
       credentials: init.credentials,
+      signal: init.signal,
     });
     const next = queue.shift();
     if (!next) return jsonRes({});
@@ -244,6 +247,62 @@ describe("serialização", () => {
     expect(out.filename).toBe("biblo-2026.zip");
     expect(await out.blob.text()).toBe("PK");
     expect(JSON.parse(String(r.calls[0].body))).toEqual({ library_id: "lib" });
+  });
+
+  it("importação recusa anexo acima de 50 MB sem chamar a API", async () => {
+    const r = recorder();
+    const big = { name: "video.mp4", size: MAX_ATTACHMENT_BYTES + 1, type: "video/mp4" } as File;
+    const err = await createApiV1({ fetch: r.fetch })
+      .importMarkdown({ library_id: "lib", folder_id: null, files: [new File(["# a"], "a.md")], attachments: [big] })
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(PayloadTooLargeError);
+    expect(err.message).toContain("video.mp4");
+    expect(r.calls).toHaveLength(0);
+  });
+
+  it("todos os GETs aceitam signal", async () => {
+    const r = recorder();
+    const api = createApiV1({ fetch: r.fetch });
+    const signal = new AbortController().signal;
+    const o = { signal };
+    await Promise.all([
+      api.notes.list({}, o),
+      api.notes.get("n", o),
+      api.revisions.list("n", o),
+      api.revisions.get("r", o),
+      api.revisions.diff("n", 1, 2, o),
+      api.folders.list("l", o),
+      api.libraries.list(o),
+      api.libraries.get("l", o),
+      api.libraries.tree("l", o),
+      api.attachments.list({}, o),
+      api.tags.list({}, o),
+      api.links.outgoing("n", o),
+      api.links.backlinks("n", o),
+      api.links.resolve("l", "t", o),
+      api.graph.local("n", 1, o),
+      api.graph.global({}, o),
+      api.search.query({ q: "x" }, o),
+      api.deliveries.list({}, o),
+      api.taxonomy.get(o),
+      api.clients.list(o),
+    ]);
+    expect(r.calls).toHaveLength(20);
+    expect(r.calls.every((c) => c.method === "GET" && c.signal === signal)).toBe(true);
+  });
+
+  it("desarquivar manda If-Match", async () => {
+    const r = recorder();
+    await createApiV1({ fetch: r.fetch }).notes.unarchive("n1", 4);
+    expect([r.calls[0].method, r.calls[0].url, r.calls[0].headers.get("If-Match")]).toEqual([
+      "POST",
+      "/api/v1/notes/n1/unarchive",
+      '"4"',
+    ]);
+  });
+
+  it("ConflictError do v1 também sai como ConflictErrorV1", () => {
+    expect(v1.ConflictErrorV1).toBe(ConflictError);
   });
 
   it("URL do anexo não chama a rede", () => {

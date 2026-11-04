@@ -201,6 +201,10 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   }
 
   // --- escrita -----------------------------------------------------------------------------
+  function checkActive(n: Note) {
+    if (n.status === "arquivada") fail(409, { message: "Operação recusada: nota arquivada. Desarquive antes de editar.", current: currentRevision(n) });
+  }
+
   function checkIfMatch(n: Note, headers: Headers) {
     const raw = headers.get("If-Match");
     if (raw === null) fail(428, "Escrita sem If-Match.");
@@ -511,7 +515,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           (!params.get("area") || n.area === params.get("area")) &&
           (!params.get("subarea") || n.subarea === params.get("subarea")) &&
           (!params.get("tag") || n.tags.includes(params.get("tag")!)) &&
-          (!params.get("status") || n.status === params.get("status")) &&
+          n.status === (params.get("status") || "ativa") &&
           (!q || n.title.toLowerCase().includes(q) || n.slug.toLowerCase().includes(q))
         );
       });
@@ -526,6 +530,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     if (is("PATCH", "notes", null)) {
       const n = note(p[1]);
       checkIfMatch(n, headers);
+      checkActive(n);
       const meta = saveMeta(b.save);
       const next = { ...n, ...pick(b, ["title", "area", "subarea", "frontmatter", "body"]) };
       validate(next, n.id);
@@ -536,6 +541,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     if (is("DELETE", "notes", null)) {
       const n = note(p[1]);
       checkIfMatch(n, headers);
+      checkActive(n);
       n.status = "arquivada";
       addRevision(n, "humano", "manual", { message: "Nota arquivada" });
       return json(n);
@@ -543,6 +549,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     if (is("POST", "notes", null, "move")) {
       const n = note(p[1]);
       checkIfMatch(n, headers);
+      checkActive(n);
       const target = b.folder_id ?? null;
       validate({ ...n, folder_id: target }, n.id);
       n.folder_id = target;
@@ -550,9 +557,18 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       addRevision(n, "humano", "manual", { message: `Movida para ${n.folder_path || "/"}` });
       return json(n);
     }
+    if (is("POST", "notes", null, "unarchive")) {
+      const n = note(p[1]);
+      checkIfMatch(n, headers);
+      if (n.status !== "arquivada") fail(409, { message: "A nota não está arquivada.", current: currentRevision(n) });
+      n.status = "ativa";
+      addRevision(n, "humano", "manual", { message: "Nota desarquivada" });
+      return json(n);
+    }
     if (is("POST", "notes", null, "rename")) {
       const n = note(p[1]);
       checkIfMatch(n, headers);
+      checkActive(n);
       const newSlug: string = b.slug;
       const newTitle: string = b.title ?? n.title;
       validate({ ...n, slug: newSlug, title: newTitle }, n.id);

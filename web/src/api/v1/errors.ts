@@ -134,3 +134,9 @@ export async function errorFromResponse(res: Response, sentRevision: number | nu
       return new ApiV1Error(res.status, message, detail);
   }
 }
+
+/**
+ * Alias para não confundir com o `ConflictError` do cliente de arquivos (`api/client.ts`, campos `theirs`/`theirsEtag`).
+ * Prefira este nome em código que importa os dois clientes.
+ */
+export { ConflictError as ConflictErrorV1 };
