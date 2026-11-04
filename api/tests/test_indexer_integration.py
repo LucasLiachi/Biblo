@@ -50,7 +50,12 @@ async def pool() -> AsyncIterator[asyncpg.Pool]:
     await admin.execute(f"CREATE DATABASE {TEST_DB}")
     await admin.close()
     p = await asyncpg.create_pool(
-        user=settings.DB_USER, password=settings.DB_PASSWORD, host=settings.DB_HOST, port=settings.DB_PORT, database=TEST_DB
+        user=settings.DB_USER,
+        password=settings.DB_PASSWORD,
+        host=settings.DB_HOST,
+        port=settings.DB_PORT,
+        database=TEST_DB,
+        server_settings=db.SERVER_SETTINGS,  # como o pool da API: o legado em public não é escondido por biblo.*
     )
     async with p.acquire() as conn:
         assert await db.ensure_schema(conn) is True
