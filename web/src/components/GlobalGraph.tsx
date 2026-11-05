@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ApiV1, GraphNodeV1, GraphV1, Library, TagCount, TaxonomyArea } from "../api/v1";
 
+export const MAX_GRAPH_NODES = 300;
+
 export interface GlobalGraphProps {
   api: ApiV1;
   initialLibraryId?: string;
@@ -68,13 +70,16 @@ export function GlobalGraph({ api, initialLibraryId = "", onOpenNote }: GlobalGr
     };
   }, [api, libraryId, area, tag]);
 
+  const visibleNodes = useMemo(() => graph.nodes.slice(0, MAX_GRAPH_NODES), [graph.nodes]);
+  const truncated = graph.nodes.length > MAX_GRAPH_NODES;
+
   const positionedNodes = useMemo(() => {
-    const count = graph.nodes.length;
+    const count = visibleNodes.length;
     if (count === 0) return [];
     const cx = 240;
     const cy = 140;
     const radius = Math.min(cx, cy) - 34;
-    return graph.nodes.map((node, index) => {
+    return visibleNodes.map((node, index) => {
       const angle = (2 * Math.PI * index) / count;
       return {
         node,
@@ -82,7 +87,7 @@ export function GlobalGraph({ api, initialLibraryId = "", onOpenNote }: GlobalGr
         y: Math.round(cy + radius * Math.sin(angle)),
       };
     });
-  }, [graph.nodes]);
+  }, [visibleNodes]);
 
   const nodeCoords = useMemo(() => {
     const map = new Map<string, { x: number; y: number }>();
@@ -107,10 +112,10 @@ export function GlobalGraph({ api, initialLibraryId = "", onOpenNote }: GlobalGr
         flexDirection: "column",
         gap: "12px",
         padding: "16px",
-        background: "var(--surface-panel, var(--bg-secondary))",
-        color: "var(--text-primary)",
+        background: "var(--panel-bg)",
+        color: "var(--foreground)",
         borderRadius: "8px",
-        border: "1px solid var(--border-subtle, var(--border-color))",
+        border: "1px solid var(--border)",
       }}
     >
       <header
@@ -124,7 +129,7 @@ export function GlobalGraph({ api, initialLibraryId = "", onOpenNote }: GlobalGr
       >
         <div>
           <h3 style={{ margin: 0, fontSize: "1rem" }}>Grafo Global</h3>
-          <span style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
+          <span style={{ fontSize: "0.8rem", color: "var(--muted-foreground)" }}>
             {graph.nodes.length} nós · {graph.edges.length} conexões
           </span>
         </div>
@@ -139,9 +144,9 @@ export function GlobalGraph({ api, initialLibraryId = "", onOpenNote }: GlobalGr
               style={{
                 padding: "4px 8px",
                 borderRadius: "4px",
-                border: "1px solid var(--border-subtle, var(--border-color))",
-                background: "var(--surface-elevated, var(--bg-primary))",
-                color: "var(--text-primary)",
+                border: "1px solid var(--border)",
+                background: "var(--card-bg)",
+                color: "var(--foreground)",
               }}
             >
               <option value="">Todas</option>
@@ -162,9 +167,9 @@ export function GlobalGraph({ api, initialLibraryId = "", onOpenNote }: GlobalGr
               style={{
                 padding: "4px 8px",
                 borderRadius: "4px",
-                border: "1px solid var(--border-subtle, var(--border-color))",
-                background: "var(--surface-elevated, var(--bg-primary))",
-                color: "var(--text-primary)",
+                border: "1px solid var(--border)",
+                background: "var(--card-bg)",
+                color: "var(--foreground)",
               }}
             >
               <option value="">Todas</option>
@@ -185,9 +190,9 @@ export function GlobalGraph({ api, initialLibraryId = "", onOpenNote }: GlobalGr
               style={{
                 padding: "4px 8px",
                 borderRadius: "4px",
-                border: "1px solid var(--border-subtle, var(--border-color))",
-                background: "var(--surface-elevated, var(--bg-primary))",
-                color: "var(--text-primary)",
+                border: "1px solid var(--border)",
+                background: "var(--card-bg)",
+                color: "var(--foreground)",
               }}
             >
               <option value="">Todas</option>
@@ -201,14 +206,20 @@ export function GlobalGraph({ api, initialLibraryId = "", onOpenNote }: GlobalGr
         </div>
       </header>
 
+      {truncated && (
+        <div role="status" style={{ fontSize: "0.82rem", color: "var(--status-warning)" }}>
+          Mostrando {MAX_GRAPH_NODES} de {graph.nodes.length} nós. Use os filtros para refinar.
+        </div>
+      )}
+
       {error && (
-        <div role="alert" style={{ color: "var(--status-danger, var(--text-danger))" }}>
+        <div role="alert" style={{ color: "var(--status-danger)" }}>
           {error}
         </div>
       )}
 
       {loading ? (
-        <p style={{ margin: 0, fontSize: "0.85rem", color: "var(--text-muted)" }}>Carregando grafo...</p>
+        <p style={{ margin: 0, fontSize: "0.85rem", color: "var(--muted-foreground)" }}>Carregando grafo...</p>
       ) : (
         <div style={{ display: "grid", gridTemplateColumns: "1fr 260px", gap: "12px", alignItems: "start" }}>
           <svg
@@ -217,9 +228,9 @@ export function GlobalGraph({ api, initialLibraryId = "", onOpenNote }: GlobalGr
             style={{
               width: "100%",
               height: "260px",
-              background: "var(--surface-elevated, var(--bg-primary))",
+              background: "var(--card-bg)",
               borderRadius: "6px",
-              border: "1px solid var(--border-subtle, var(--border-color))",
+              border: "1px solid var(--border)",
             }}
           >
             {graph.edges.map((edge, idx) => {
@@ -233,7 +244,7 @@ export function GlobalGraph({ api, initialLibraryId = "", onOpenNote }: GlobalGr
                   y1={s.y}
                   x2={t.x}
                   y2={t.y}
-                  stroke="var(--border-strong, var(--border-color))"
+                  stroke="var(--border)"
                   strokeDasharray={edge.target.startsWith("missing:") ? "4 3" : undefined}
                   strokeWidth={1.5}
                 />
@@ -252,11 +263,11 @@ export function GlobalGraph({ api, initialLibraryId = "", onOpenNote }: GlobalGr
                     r={isSelected ? 9 : 7}
                     fill={
                       node.unresolved
-                        ? "var(--status-warning, var(--text-muted))"
-                        : "var(--accent-primary, var(--text-accent))"
+                        ? "var(--status-warning)"
+                        : "var(--accent-primary)"
                     }
                   />
-                  <text x={11} y={4} fontSize="10" fill="var(--text-primary)">
+                  <text x={11} y={4} fontSize="10" fill="var(--foreground)">
                     {node.title}
                   </text>
                 </g>
@@ -272,15 +283,15 @@ export function GlobalGraph({ api, initialLibraryId = "", onOpenNote }: GlobalGr
               padding: "8px",
               maxHeight: "260px",
               overflowY: "auto",
-              background: "var(--surface-elevated, var(--bg-primary))",
+              background: "var(--card-bg)",
               borderRadius: "6px",
-              border: "1px solid var(--border-subtle, var(--border-color))",
+              border: "1px solid var(--border)",
               display: "flex",
               flexDirection: "column",
               gap: "6px",
             }}
           >
-            {graph.nodes.map((node) => (
+            {visibleNodes.map((node) => (
               <li key={node.id}>
                 <button
                   type="button"
@@ -291,9 +302,9 @@ export function GlobalGraph({ api, initialLibraryId = "", onOpenNote }: GlobalGr
                     textAlign: "left",
                     padding: "6px 8px",
                     borderRadius: "4px",
-                    border: "1px solid var(--border-subtle, var(--border-color))",
-                    background: "var(--surface-panel, var(--bg-secondary))",
-                    color: "var(--text-primary)",
+                    border: "1px solid var(--border)",
+                    background: "var(--panel-bg)",
+                    color: "var(--foreground)",
                     cursor: node.note_id ? "pointer" : "not-allowed",
                     display: "flex",
                     justifyContent: "space-between",
@@ -303,7 +314,7 @@ export function GlobalGraph({ api, initialLibraryId = "", onOpenNote }: GlobalGr
                 >
                   <span>{node.title}</span>
                   {node.area && (
-                    <span style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>{node.area}</span>
+                    <span style={{ fontSize: "0.72rem", color: "var(--muted-foreground)" }}>{node.area}</span>
                   )}
                 </button>
               </li>

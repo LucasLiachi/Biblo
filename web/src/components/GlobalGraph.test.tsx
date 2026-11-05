@@ -107,3 +107,50 @@ describe("ED-T09 — GlobalGraph, TagsPanel e AttachmentsView", () => {
     });
   });
 });
+
+describe("ED-T09 — correções da revisão", () => {
+  it("GlobalGraph limita o número de nós renderizados", async () => {
+    const { MAX_GRAPH_NODES } = await import("./GlobalGraph");
+    const nodes = Array.from({ length: MAX_GRAPH_NODES + 50 }, (_, i) => ({
+      id: `n${i}`, title: `Nó ${i}`, note_id: `n${i}`, unresolved: false, area: null,
+    }));
+    const api = {
+      libraries: { list: async () => [] },
+      taxonomy: { get: async () => ({ areas: [] }) },
+      tags: { list: async () => [] },
+      graph: { global: async () => ({ nodes, edges: [], center: null, depth: null }) },
+    } as never;
+    render(<GlobalGraph api={api} />);
+    const list = await screen.findByRole("list", { name: /nós do grafo global/i });
+    expect(within(list).getAllByRole("listitem").length).toBe(MAX_GRAPH_NODES);
+    expect(screen.getByRole("status").textContent).toContain("Mostrando");
+  });
+
+  it("AttachmentsView recusa upload acima de 50 MB e mostra erro de falha no upload", async () => {
+    const upload = vi.fn().mockRejectedValue(new Error("falhou"));
+    const api = { attachments: { list: async () => [], upload, url: (id: string) => `/a/${id}` } } as never;
+    render(<AttachmentsView api={api} libraryId="l" />);
+    await screen.findByRole("list", { name: /lista de anexos/i });
+    const input = screen.getByLabelText("Enviar anexo", { selector: "input" });
+    const big = new File(["x"], "grande.bin");
+    Object.defineProperty(big, "size", { value: 50 * 1024 * 1024 + 1 });
+    fireEvent.change(input, { target: { files: [big] } });
+    expect((await screen.findByRole("alert")).textContent).toContain("50 MB");
+    expect(upload).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { files: [new File(["x"], "ok.png")] } });
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("falhou"));
+  });
+
+  it("AttachmentsView não abre tipos ativos (HTML/SVG)", async () => {
+    const att = (id: string, name: string, mime: string) => ({ id, name, mime, size: 10, used_by: [] });
+    const items = [att("1", "a.svg", "image/svg+xml"), att("2", "b.html", "text/html")];
+    const api = { attachments: { list: async () => items, upload: vi.fn(), url: (id: string) => `/a/${id}` } } as never;
+    render(<AttachmentsView api={api} libraryId="l" />);
+    for (const n of ["a.svg", "b.html"]) {
+      fireEvent.click(await screen.findByRole("button", { name: new RegExp(`pré-visualizar ${n.replace(".", "\\.")}`, "i") }));
+      expect(screen.queryByRole("link")).toBeNull();
+      expect(screen.queryByRole("img")).toBeNull();
+      expect(screen.getByText(/não pode ser aberto/i)).toBeTruthy();
+    }
+  });
+});

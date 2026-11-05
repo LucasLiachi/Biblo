@@ -61,10 +61,10 @@ export function TagsPanel({ api, libraryId, onSelectTag, onOpenNote }: TagsPanel
         flexDirection: "column",
         gap: "12px",
         padding: "16px",
-        background: "var(--surface-panel, var(--bg-secondary))",
-        color: "var(--text-primary)",
+        background: "var(--panel-bg)",
+        color: "var(--foreground)",
         borderRadius: "8px",
-        border: "1px solid var(--border-subtle, var(--border-color))",
+        border: "1px solid var(--border)",
       }}
     >
       <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
@@ -78,16 +78,16 @@ export function TagsPanel({ api, libraryId, onSelectTag, onOpenNote }: TagsPanel
           style={{
             padding: "4px 8px",
             borderRadius: "4px",
-            border: "1px solid var(--border-subtle, var(--border-color))",
-            background: "var(--surface-elevated, var(--bg-primary))",
-            color: "var(--text-primary)",
+            border: "1px solid var(--border)",
+            background: "var(--card-bg)",
+            color: "var(--foreground)",
             fontSize: "0.85rem",
           }}
         />
       </header>
 
       {loading ? (
-        <p style={{ margin: 0, fontSize: "0.85rem", color: "var(--text-muted)" }}>Carregando tags...</p>
+        <p style={{ margin: 0, fontSize: "0.85rem", color: "var(--muted-foreground)" }}>Carregando tags...</p>
       ) : (
         <ul
           aria-label="Lista de tags"
@@ -108,12 +108,12 @@ export function TagsPanel({ api, libraryId, onSelectTag, onOpenNote }: TagsPanel
                 style={{
                   padding: "4px 10px",
                   borderRadius: "999px",
-                  border: "1px solid var(--border-subtle, var(--border-color))",
+                  border: "1px solid var(--border)",
                   background:
                     activeTag === tag.name
-                      ? "var(--accent-primary, var(--text-accent))"
-                      : "var(--surface-elevated, var(--bg-primary))",
-                  color: "var(--text-primary)",
+                      ? "var(--accent-primary)"
+                      : "var(--card-bg)",
+                  color: "var(--foreground)",
                   cursor: "pointer",
                   fontSize: "0.82rem",
                   display: "inline-flex",
@@ -122,7 +122,7 @@ export function TagsPanel({ api, libraryId, onSelectTag, onOpenNote }: TagsPanel
                 }}
               >
                 <span>#{tag.name}</span>
-                <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>({tag.count})</span>
+                <span style={{ fontSize: "0.75rem", color: "var(--muted-foreground)" }}>({tag.count})</span>
               </button>
             </li>
           ))}
@@ -132,7 +132,7 @@ export function TagsPanel({ api, libraryId, onSelectTag, onOpenNote }: TagsPanel
       {activeTag && (
         <div
           style={{
-            borderTop: "1px solid var(--border-subtle, var(--border-color))",
+            borderTop: "1px solid var(--border)",
             paddingTop: "8px",
           }}
         >
@@ -146,7 +146,7 @@ export function TagsPanel({ api, libraryId, onSelectTag, onOpenNote }: TagsPanel
                   style={{
                     background: "transparent",
                     border: "none",
-                    color: "var(--text-primary)",
+                    color: "var(--foreground)",
                     cursor: "pointer",
                     padding: "2px 0",
                     fontSize: "0.84rem",
