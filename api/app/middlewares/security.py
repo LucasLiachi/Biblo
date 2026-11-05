@@ -1,14 +1,14 @@
-import hmac
-
-from fastapi import HTTPException, Request, Security, status
+from fastapi import Request, Security, status
 from fastapi.responses import JSONResponse
-from fastapi.security import APIKeyHeader
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.config import settings
+from app.services import auth_session
 
-SESSION_COOKIE = "biblo_session"
+SESSION_COOKIE = auth_session.COOKIE_NAME
 X_BIBLO_TOKEN_HEADER = APIKeyHeader(name="X-Biblo-Token", auto_error=False)
+_BEARER_DOC = HTTPBearer(auto_error=False)
 
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 MULTIPART_PATHS = {"/api/assets"}
@@ -21,18 +21,21 @@ CSP_POLICY = (
 
 
 def _token_matches(candidate: str | None) -> bool:
-    return bool(candidate) and hmac.compare_digest(candidate, settings.SESSION_TOKEN)  # type: ignore[arg-type]
+    return auth_session.token_matches(candidate)
 
 
 async def verify_session_token(
-    request: Request, token_from_header: str | None = Security(X_BIBLO_TOKEN_HEADER)
+    request: Request,
+    _header: str | None = Security(X_BIBLO_TOKEN_HEADER),
+    credentials: HTTPAuthorizationCredentials | None = Security(_BEARER_DOC),
 ) -> None:
-    if _token_matches(token_from_header) or _token_matches(request.cookies.get(SESSION_COOKIE)):
-        return
-    raise HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Sessão local ausente ou inválida. Recarregue o Biblo.",
-    )
+    """Sessão humana das rotas legadas: exatamente `access.require_human_session`.
+
+    Token de serviço válido recebe 403 (inválido, 401) e nunca soma com o cookie da mesma requisição.
+    """
+    from app.middlewares.access import require_human_session  # access importa este módulo
+
+    await require_human_session(request, _header, credentials)
 
 
 def _reject(code: int, detail: str) -> JSONResponse:
