@@ -43,16 +43,21 @@ async def test_unknown_host_is_rejected(client: httpx.AsyncClient) -> None:
     assert res.status_code == 400
 
 
-async def test_session_cookie_is_httponly_strict_and_authenticates(client: httpx.AsyncClient) -> None:
-    res = await client.get("/api/session")
+async def test_session_login_cookie_authenticates_legacy_routes(client: httpx.AsyncClient) -> None:
+    """GET /api/session não emite mais cookie; o login é POST com o token (KB-T02, test_auth_session.py)."""
+    assert "set-cookie" not in (await client.get("/api/session")).headers
+    res = await client.post("/api/session", json={"token": settings.SESSION_TOKEN}, headers={"Content-Type": "application/json"})
     assert res.status_code == 204
-    cookie = res.headers["set-cookie"].lower()
-    assert "httponly" in cookie and "samesite=strict" in cookie
     assert (await client.get("/api/files/tree")).status_code == 200
 
 
-async def test_session_refuses_cross_site_fetch(client: httpx.AsyncClient) -> None:
-    assert (await client.get("/api/session", headers={"Sec-Fetch-Site": "cross-site"})).status_code == 403
+async def test_session_refuses_cross_site_login(client: httpx.AsyncClient) -> None:
+    res = await client.post(
+        "/api/session",
+        json={"token": settings.SESSION_TOKEN},
+        headers={"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"},
+    )
+    assert res.status_code == 403
 
 
 async def test_text_plain_write_is_blocked(client: httpx.AsyncClient) -> None:

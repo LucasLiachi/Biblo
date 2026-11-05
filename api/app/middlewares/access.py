@@ -1,7 +1,8 @@
 """Dependências de autenticação da API v1 (KB-T02, spec FEAT_BIBLO_CONHECIMENTO_NO_BANCO § 3.2, CA6).
 
 Credenciais aceitas:
-- **Sessão humana** (a de hoje): cookie ``biblo_session`` ou cabeçalho ``X-Biblo-Token``. É superusuário: passa por
+- **Sessão humana**: cookie ``biblo_session`` emitido pelo login (``POST /api/session``) ou cabeçalho ``X-Biblo-Token``
+  (scripts do humano). É superusuário: passa por
   qualquer ``require_scope``.
 - **Token de serviço**: cabeçalho ``Authorization: Bearer bbl_<prefixo>_<segredo>`` (padrão RFC 6750, o que clientes
   HTTP e SDKs já sabem mandar). Escolhido no lugar de um cabeçalho próprio para não ser confundido com o
@@ -26,8 +27,8 @@ from fastapi import HTTPException, Request, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app import db
-from app.middlewares.security import SESSION_COOKIE, X_BIBLO_TOKEN_HEADER, _token_matches
-from app.services import auth
+from app.middlewares.security import X_BIBLO_TOKEN_HEADER
+from app.services import auth, auth_session
 
 _BEARER = HTTPBearer(auto_error=False, description="Token de serviço do Biblo (bbl_...)")
 
@@ -48,13 +49,11 @@ def _unauthorized(detail: str) -> HTTPException:
 
 
 def session_token_check(request: Request) -> bool:
-    """Origem atual da sessão humana: o token local (cookie ``biblo_session`` ou ``X-Biblo-Token``).
-
-    Atenção: hoje ``GET /api/session`` entrega esse cookie a qualquer cliente que não seja navegador (curl local,
-    containers da ``ailab_net``); a correção aguarda decisão humana. Quando a origem da sessão mudar, troque só
-    ``human_session_check`` abaixo (ou esta função): as duas dependências passam por ``is_human_session``.
+    """Origem da sessão humana: cookie ``biblo_session`` emitido por ``POST /api/session`` (login com o token) ou o
+    cabeçalho ``X-Biblo-Token`` para scripts do humano. A regra mora em ``auth_session.is_human_request``, a mesma
+    usada pelas rotas legadas (``security.verify_session_token``).
     """
-    return _token_matches(request.headers.get("x-biblo-token")) or _token_matches(request.cookies.get(SESSION_COOKIE))
+    return auth_session.is_human_request(request)
 
 
 #: Ponto único de decisão "esta requisição tem sessão humana?". Substituível (inclusive em testes).
