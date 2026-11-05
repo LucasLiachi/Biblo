@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { ApiV1, Note } from "../../api/v1";
 import { createApiV1, createMockApi, FIXTURE_IDS } from "../../api/v1";
 import { HealthView } from "./HealthView";
 
@@ -56,10 +57,87 @@ describe("ED-T10 — Saúde do conhecimento (HealthView)", () => {
     const archiveBtn = within(taxonomySection).getByRole("button", { name: /arquivar Fora da taxonomia/i });
     fireEvent.click(archiveBtn);
 
+    // Ação destrutiva: nada é enviado antes da confirmação explícita.
+    const dialog = await screen.findByRole("dialog");
+    expect(mock.calls.some((c) => c.method === "DELETE")).toBe(false);
+    fireEvent.click(within(dialog).getByRole("button", { name: /^arquivar$/i }));
+
     await waitFor(() => {
       expect(
         mock.calls.some((c) => c.method === "DELETE" && c.path.endsWith(`/notes/${FIXTURE_IDS.outOfTaxonomy}`)),
       ).toBe(true);
     });
+  });
+});
+
+function fakeNote(i: number, over: Partial<Note> = {}): Note {
+  return {
+    id: `n${i}`,
+    library_id: "L",
+    folder_id: null,
+    folder_path: "",
+    slug: `nota-${i}`,
+    title: `Nota ${i}`,
+    status: "ativa",
+    area: "TEC",
+    subarea: "IA",
+    tags: [`t${i}`],
+    current_revision: 1,
+    content_hash: "h",
+    updated_at: "2026-01-01T00:00:00Z",
+    created_at: "2026-01-01T00:00:00Z",
+    created_by: "humano",
+    updated_by: "humano",
+    body: "texto",
+    frontmatter: { fontes: ["x"] },
+    ...over,
+  } as unknown as Note;
+}
+
+function stubApi(notes: Note[], outgoing: Record<string, unknown[]> = {}) {
+  const listCalls: Array<{ offset?: number; limit?: number }> = [];
+  const api = {
+    libraries: { list: async () => [{ id: "L", name: "Lib" }] },
+    taxonomy: { get: async () => ({ areas: [{ code: "TEC", subareas: [{ code: "IA" }] }] }) },
+    notes: {
+      list: async (q: { offset?: number; limit?: number }) => {
+        listCalls.push(q);
+        const o = q.offset ?? 0;
+        return { items: notes.slice(o, o + (q.limit ?? notes.length)), total: notes.length };
+      },
+      get: async (id: string) => notes.find((n) => n.id === id)!,
+      archive: vi.fn(),
+    },
+    links: { outgoing: async (id: string) => ({ note_id: id, outgoing: outgoing[id] ?? [] }) },
+  } as unknown as ApiV1;
+  return { api, listCalls };
+}
+
+describe("ED-T10 — correções da revisão", () => {
+  it("pagina todas as notas, não só as 200 primeiras", async () => {
+    const notes = Array.from({ length: 450 }, (_, i) => fakeNote(i, { frontmatter: i === 449 ? {} : { fontes: ["x"] } }));
+    const { api, listCalls } = stubApi(notes);
+    render(<HealthView api={api} initialLibraryId="L" />);
+    const sec = await screen.findByRole("region", { name: /sem fonte/i });
+    await waitFor(() => expect(within(sec).getByText("Nota 449")).toBeTruthy());
+    expect(listCalls.map((c) => c.offset ?? 0)).toEqual([0, 200, 400]);
+  });
+
+  it("usa os links do servidor: wikilink em código não é link quebrado", async () => {
+    const notes = [fakeNote(1, { body: "`[[fantasma]]`" }), fakeNote(2, { body: "[[real-quebrado]]" })];
+    const { api } = stubApi(notes, {
+      n2: [{ target_key: "real-quebrado", section: null, alias: null, target_note_id: null, target_title: null }],
+    });
+    render(<HealthView api={api} initialLibraryId="L" />);
+    const sec = await screen.findByRole("region", { name: /links quebrados/i });
+    await waitFor(() => expect(within(sec).getByText(/real-quebrado/)).toBeTruthy());
+    expect(within(sec).queryByText(/fantasma/)).toBeNull();
+  });
+
+  it("agrupa duplicatas por chave (3 notas iguais geram 2 pares, não 3)", async () => {
+    const notes = [1, 2, 3].map((i) => fakeNote(i, { tags: ["a", "b"] }));
+    const { api } = stubApi(notes);
+    render(<HealthView api={api} initialLibraryId="L" />);
+    expect(await screen.findByText(/Possíveis duplicatas \(2\)/)).toBeTruthy();
   });
 });
