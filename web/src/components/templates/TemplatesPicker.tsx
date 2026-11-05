@@ -8,7 +8,7 @@ export interface ContractTemplateOptions {
   area?: string;
   subarea?: string;
   tipo?: NoteKind;
-  importance?: "CORE" | "SUPPORT" | "TEMP";
+  importance?: Importance;
   resumo?: string;
   tags?: string[];
   fontes?: string[];
@@ -32,22 +32,28 @@ export function defaultIdCriacao(date = new Date()): number {
   return Number(`${yyyy}${mm}${dd}${hh}${min}`);
 }
 
+export const IMPORTANCES = ["CORE", "SUPPORT", "TEMP"] as const;
+export type Importance = (typeof IMPORTANCES)[number];
+
+/** CONTRATO § 6: nome do conceito em kebab-case, até 60 caracteres. */
+export const MAX_CONCEPT_LENGTH = 60;
+
 export function slugifyConcept(text: string): string {
-  return (
+  const full =
     text
       .normalize("NFD")
       .replace(/[\u0300-\u036f]/g, "")
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "") || "conceito"
-  );
+      .replace(/^-+|-+$/g, "") || "conceito";
+  return full.slice(0, MAX_CONCEPT_LENGTH).replace(/-+$/g, "") || "conceito";
 }
 
 export function buildContractSlug(params: {
   title: string;
   area: string;
   subarea: string;
-  importance?: "CORE" | "SUPPORT" | "TEMP";
+  importance?: Importance;
   dateIso?: string;
   version?: number;
 }): string {
@@ -69,14 +75,16 @@ export function buildContractNoteTemplate(opts: ContractTemplateOptions = {}): G
   const subarea = opts.subarea?.trim() || "IA";
   const tipo: NoteKind = opts.tipo ?? "permanente";
   const importance = opts.importance ?? (tipo === "rascunho" ? "TEMP" : "CORE");
-  const tags = opts.tags && opts.tags.length > 0 ? opts.tags : [subarea.toLowerCase()];
+  const tags = (opts.tags && opts.tags.length > 0 ? opts.tags : [subarea.toLowerCase()])
+    .map((t) => t.replace(/^#/, ""))
+    .slice(0, 5);
   const fontes = opts.fontes && opts.fontes.length > 0 ? opts.fontes : ["nota-manual"];
   const resumo = opts.resumo?.trim() || "Síntese objetiva do conceito e sua aplicação prática.";
   const id_criacao = opts.idCriacao ?? defaultIdCriacao();
 
   const body = [
     `> **Título:** ${title}`,
-    `> **Tags:** ${tags.map((t) => `#${t.replace(/^#/, "")}`).join(", ")}`,
+    `> **Tags:** ${tags.map((t) => `#${t}`).join(", ")}`,
     `> **Grande Área:** ${area}`,
     `> **Subárea:** ${subarea}`,
     `> **Tipo:** ${importance}`,
@@ -84,13 +92,35 @@ export function buildContractNoteTemplate(opts: ContractTemplateOptions = {}): G
     "",
     `## 🧠 [[${title}]]`,
     "",
+    "### Teoria",
     "Descreva a ideia central com clareza e atomicidade.",
     "",
-    "## 🔗 Conexões",
-    "- Relacionado a:",
+    "### Aplicações",
+    "- ",
+    "",
+    "### Pontos Críticos",
+    "- ",
+    "",
+    "### Conexões",
+    "- ",
+    "",
+    "---",
+    "",
+    "## 📊 Resumo Executivo",
+    "- **Conceito central:** ",
+    "- **Componentes:** ",
+    "- **Aplicação:** ",
+    "- **Risco:** ",
+    "- **Insight:** ",
+    "",
+    "## 🔗 Navegação do Conhecimento",
+    "- **Relacionados:** ",
+    "- **Dependências:** ",
+    "- **Expansão:** ",
     "",
     "## 📚 Referências",
-    ...fontes.map((f) => `- ${f}`),
+    "- **Original:** ",
+    ...fontes.map((f) => `- **Complementares:** ${f}`),
   ].join("\n");
 
   return {
@@ -121,6 +151,7 @@ export function TemplatesPicker({
   onInsert,
 }: TemplatesPickerProps) {
   const [selectedKind, setSelectedKind] = useState<NoteKind>("permanente");
+  const [importance, setImportance] = useState<Importance>("CORE");
   const [resumo, setResumo] = useState("Síntese objetiva do conceito.");
 
   const preview = buildContractNoteTemplate({
@@ -128,6 +159,7 @@ export function TemplatesPicker({
     area: defaultArea,
     subarea: defaultSubarea,
     tipo: selectedKind,
+    importance,
     resumo,
   });
 
@@ -160,7 +192,7 @@ export function TemplatesPicker({
         </button>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: "var(--space-2)" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 2fr", gap: "var(--space-2)" }}>
         <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "var(--text-xs)" }}>
           <span>Tipo do modelo</span>
           <select
@@ -179,6 +211,29 @@ export function TemplatesPicker({
             {NOTE_KINDS.map((k) => (
               <option key={k} value={k}>
                 {k}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "var(--text-xs)" }}>
+          <span>Importância</span>
+          <select
+            aria-label="Importância"
+            value={importance}
+            onChange={(e) => setImportance(e.target.value as Importance)}
+            style={{
+              padding: "6px 8px",
+              background: "var(--input-bg)",
+              color: "var(--foreground)",
+              border: "1px solid var(--input-border)",
+              borderRadius: "var(--radius-sm)",
+              fontSize: "var(--text-xs)",
+            }}
+          >
+            {IMPORTANCES.map((i) => (
+              <option key={i} value={i}>
+                {i}
               </option>
             ))}
           </select>
@@ -223,3 +278,4 @@ export function TemplatesPicker({
     </div>
   );
 }
+

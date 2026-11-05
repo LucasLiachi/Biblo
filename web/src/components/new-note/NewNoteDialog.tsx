@@ -10,16 +10,30 @@ import {
   type Folder,
   type Id,
   type ImportReport,
+  type Library,
   type Note,
   type NoteKind,
   type Taxonomy,
 } from "../../api/v1";
-import { splitFrontmatter } from "../../api/v1/wiki";
+import { parsePastedMarkdown } from "./parseMarkdown";
 import {
   buildContractNoteTemplate,
   buildContractSlug,
   defaultIdCriacao,
+  IMPORTANCES,
+  type Importance,
 } from "../templates/TemplatesPicker";
+
+/** CONTRATO § 3 / decisão K3: `knowledge/<AREA>_<Nome>/<SUBAREA>_<Nome>`. */
+const CONTRACT_FOLDER_RE = /^knowledge\/([A-Z]+)_[^/]+\/([A-Z]+)_[^/]+$/;
+
+function contractCodes(path: string): { area: string; subarea: string } | null {
+  const m = CONTRACT_FOLDER_RE.exec(path);
+  return m ? { area: m[1], subarea: m[2] } : null;
+}
+
+/** Campos com input próprio no diálogo; os demais erros 422 vão para o alerta. */
+const VISIBLE_FIELDS = new Set(["title", "area", "subarea"]);
 
 export type NewNoteTab = "new" | "paste" | "import";
 
@@ -54,6 +68,9 @@ export function NewNoteDialog({
   const [area, setArea] = useState("TEC");
   const [subarea, setSubarea] = useState("IA");
   const [tipo, setTipo] = useState<NoteKind>("permanente");
+  const [importance, setImportance] = useState<Importance>("CORE");
+  const [library, setLibrary] = useState<Library | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [useTemplate, setUseTemplate] = useState(true);
   const [pastedMarkdown, setPastedMarkdown] = useState("");
 
@@ -68,15 +85,64 @@ export function NewNoteDialog({
 
   useEffect(() => {
     const ctrl = new AbortController();
+    setLoaded(false);
     Promise.all([
       api.folders.list(libraryId, { signal: ctrl.signal }).catch(() => [] as Folder[]),
       api.taxonomy.get({ signal: ctrl.signal }).catch(() => TAXONOMY),
-    ]).then(([flds, tax]) => {
+      api.libraries.get(libraryId, { signal: ctrl.signal }).catch(() => null),
+    ]).then(([flds, tax, lib]) => {
+      if (ctrl.signal.aborted) return;
       setFolders(flds);
       setTaxonomy(tax);
+      setLibrary(lib);
+      const def = defaultFolderId ? flds.find((f) => f.id === defaultFolderId) : undefined;
+      const codes = def ? contractCodes(def.path) : null;
+      if (codes && (lib?.validate_contract ?? true)) {
+        setArea(codes.area);
+        setSubarea(codes.subarea);
+      }
+      setLoaded(true);
     });
     return () => ctrl.abort();
+    // defaultFolderId só vale para a abertura do diálogo
   }, [api, libraryId]);
+
+  // Sem resposta da biblioteca, assume o caso mais restritivo (CONTRATO).
+  const contract = library?.validate_contract ?? true;
+
+  const folderOptions = useMemo(() => {
+    if (!contract) return folders;
+    return folders.filter((f) => {
+      const c = contractCodes(f.path);
+      if (!c) return false;
+      return tab === "import" || (c.area === area && c.subarea === subarea);
+    });
+  }, [contract, folders, tab, area, subarea]);
+
+  useEffect(() => {
+    if (!loaded || !contract) return;
+    if (!folderOptions.some((f) => f.id === folderId)) setFolderId(folderOptions[0]?.id ?? null);
+  }, [loaded, contract, folderOptions, folderId]);
+
+  const folderProblem = (): string | null => {
+    if (contract && !folderId) {
+      return tab === "import"
+        ? "Escolha uma pasta do CONTRATO (knowledge/ÁREA/SUBÁREA); a área e a subárea das notas importadas vêm dela."
+        : `Não há pasta do CONTRATO (knowledge/${area}_…/${subarea}_…) para esta área e subárea. Crie a pasta antes ou mude a área/subárea.`;
+    }
+    return null;
+  };
+
+  const reportValidation = (err: ValidationError) => {
+    const map: Record<string, string> = {};
+    const orphans: string[] = [];
+    for (const f of err.fields) {
+      if (VISIBLE_FIELDS.has(f.field)) map[f.field] = f.message;
+      else orphans.push(f.field ? `${f.field}: ${f.message}` : f.message);
+    }
+    setFieldErrors(map);
+    if (orphans.length > 0 || Object.keys(map).length === 0) setError(orphans.join("; ") || err.message);
+  };
 
   const currentAreaObj = useMemo(
     () => taxonomy.areas.find((a) => a.code === area) ?? taxonomy.areas[0],
@@ -93,14 +159,20 @@ export function NewNoteDialog({
   };
 
   const handleCreateOrPaste = async () => {
-    setBusy(true);
     setError(null);
     setFieldErrors({});
+    const problem = folderProblem();
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    if (tab === "paste" && !pastedMarkdown.trim()) {
+      setError("Cole o markdown da nota antes de criar.");
+      return;
+    }
+    setBusy(true);
 
     try {
-      const cleanTitle = title.trim() || "Nova Nota";
-      const slug = buildContractSlug({ title: cleanTitle, area, subarea });
-
       let body = "";
       let frontmatter: Record<string, unknown> = {
         id_criacao: defaultIdCriacao(),
@@ -108,21 +180,19 @@ export function NewNoteDialog({
         fontes: ["nota-manual"],
         tags: [subarea.toLowerCase()],
       };
+      let cleanTitle = title.trim();
 
       if (tab === "paste") {
-        const parsed = splitFrontmatter(pastedMarkdown);
+        const parsed = parsePastedMarkdown(pastedMarkdown);
         body = parsed.body;
-        frontmatter = {
-          ...frontmatter,
-          ...parsed.frontmatter,
-        };
-      } else if (useTemplate) {
-        const tpl = buildContractNoteTemplate({
-          title: cleanTitle,
-          area,
-          subarea,
-          tipo,
-        });
+        frontmatter = { ...frontmatter, ...parsed.frontmatter };
+        cleanTitle = cleanTitle || parsed.title || "";
+      }
+      cleanTitle = cleanTitle || "Nova Nota";
+      const slug = buildContractSlug({ title: cleanTitle, area, subarea, importance });
+
+      if (tab === "new" && useTemplate) {
+        const tpl = buildContractNoteTemplate({ title: cleanTitle, area, subarea, tipo, importance });
         body = tpl.body;
         frontmatter = tpl.frontmatter;
       }
@@ -143,9 +213,7 @@ export function NewNoteDialog({
       onClose?.();
     } catch (err) {
       if (err instanceof ValidationError) {
-        const map: Record<string, string> = {};
-        for (const f of err.fields) map[f.field] = f.message;
-        setFieldErrors(map);
+        reportValidation(err);
       } else {
         setError(err instanceof Error ? err.message : "Não foi possível criar a nota.");
       }
@@ -157,6 +225,11 @@ export function NewNoteDialog({
   const handleImport = async () => {
     if (mdFiles.length === 0) {
       setError("Selecione ao menos um arquivo .md para importar.");
+      return;
+    }
+    const problem = folderProblem();
+    if (problem) {
+      setError(problem);
       return;
     }
     setBusy(true);
@@ -171,7 +244,8 @@ export function NewNoteDialog({
       setImportReport(report);
       onImported?.(report);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha na importação de arquivos.");
+      if (err instanceof ValidationError) reportValidation(err);
+      else setError(err instanceof Error ? err.message : "Falha na importação de arquivos.");
     } finally {
       setBusy(false);
     }
@@ -266,8 +340,8 @@ export function NewNoteDialog({
           onChange={(e) => setFolderId(e.target.value || null)}
           style={fieldStyle}
         >
-          <option value="">/ (Raiz da biblioteca)</option>
-          {folders.map((f) => (
+          {!contract && <option value="">/ (Raiz da biblioteca)</option>}
+          {folderOptions.map((f) => (
             <option key={f.id} value={f.id}>
               {f.path}
             </option>
@@ -294,7 +368,7 @@ export function NewNoteDialog({
             )}
           </label>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "var(--space-2)" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: "var(--space-2)" }}>
             <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "var(--text-xs)" }}>
               <span>Grande Área</span>
               <select
@@ -352,6 +426,22 @@ export function NewNoteDialog({
                 ))}
               </select>
             </label>
+
+            <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "var(--text-xs)" }}>
+              <span>Importância</span>
+              <select
+                aria-label="Importância"
+                value={importance}
+                onChange={(e) => setImportance(e.target.value as Importance)}
+                style={fieldStyle}
+              >
+                {IMPORTANCES.map((i) => (
+                  <option key={i} value={i}>
+                    {i}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
 
           {tab === "new" && (
@@ -385,7 +475,7 @@ export function NewNoteDialog({
                 Cancelar
               </button>
             )}
-            <button type="button" className="btn btn-primary" disabled={busy} onClick={handleCreateOrPaste}>
+            <button type="button" className="btn btn-primary" disabled={busy || !loaded} onClick={handleCreateOrPaste}>
               <FilePlus2 size={14} aria-hidden="true" />
               <span>Criar nota</span>
             </button>
@@ -450,7 +540,7 @@ export function NewNoteDialog({
                 Fechar
               </button>
             )}
-            <button type="button" className="btn btn-primary" disabled={busy} onClick={handleImport}>
+            <button type="button" className="btn btn-primary" disabled={busy || !loaded} onClick={handleImport}>
               <Upload size={14} aria-hidden="true" />
               <span>Importar arquivos</span>
             </button>

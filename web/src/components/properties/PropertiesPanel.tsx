@@ -13,6 +13,7 @@ import {
   type Note,
   type Taxonomy,
 } from "../../api/v1";
+import { defaultIdCriacao } from "../templates/TemplatesPicker";
 
 export interface PropertiesPanelProps {
   noteId: Id;
@@ -23,6 +24,10 @@ export interface PropertiesPanelProps {
   /** Chamado quando houver conflito 409. */
   onConflict?: (error: ConflictError) => void;
 }
+
+const MAX_TAGS = 5;
+/** Campos que têm input próprio no painel; qualquer outro erro 422 vai para o alerta geral. */
+const VISIBLE_FIELDS = new Set(["title", "area", "subarea", "frontmatter.tipo", "frontmatter.id_criacao", "frontmatter.tags", "frontmatter.fontes"]);
 
 function listFromUnknown(val: unknown): string[] {
   if (Array.isArray(val)) return val.map(String).filter(Boolean);
@@ -94,6 +99,8 @@ export function PropertiesPanel({ noteId, api: apiProp, onSaved, onConflict }: P
     [taxonomy, area],
   );
 
+  const archived = note?.status === "arquivada";
+
   const availableSubareas = useMemo(() => currentAreaObj?.subareas ?? [], [currentAreaObj]);
 
   const handleAreaChange = (newArea: string) => {
@@ -113,20 +120,35 @@ export function PropertiesPanel({ noteId, api: apiProp, onSaved, onConflict }: P
   };
 
   const handleSave = async () => {
-    if (!note) return;
+    if (!note || note.status === "arquivada") return;
     setSaving(true);
     setSavedNotice(false);
     setGeneralError(null);
     setFieldErrors({});
 
+    const tags = tagsText
+      .split(",")
+      .map((t) => t.trim().replace(/^#/, ""))
+      .filter(Boolean);
+    const idText = idCriacao.trim();
+    const localErrors: Record<string, string> = {};
+    if (idText && !/^\d{12}$/.test(idText)) {
+      localErrors["frontmatter.id_criacao"] = "O ID de criação deve ter 12 dígitos (AAAAMMDDHHMM).";
+    }
+    if (tags.length > MAX_TAGS) {
+      localErrors["frontmatter.tags"] = `Use no máximo ${MAX_TAGS} tags (CONTRATO § 6).`;
+    }
+    if (Object.keys(localErrors).length > 0) {
+      setFieldErrors(localErrors);
+      setSaving(false);
+      return;
+    }
+
     const nextFrontmatter: Frontmatter = {
       ...note.frontmatter,
-      id_criacao: idCriacao.trim() && /^\d+$/.test(idCriacao.trim()) ? Number(idCriacao.trim()) : note.frontmatter.id_criacao ?? 202611040900,
+      id_criacao: idText ? Number(idText) : (note.frontmatter.id_criacao ?? defaultIdCriacao()),
       tipo,
-      tags: tagsText
-        .split(",")
-        .map((t) => t.trim().replace(/^#/, ""))
-        .filter(Boolean),
+      tags,
       fontes: fontesText
         .split(/[\n,]/)
         .map((f) => f.trim())
@@ -151,10 +173,15 @@ export function PropertiesPanel({ noteId, api: apiProp, onSaved, onConflict }: P
     } catch (err) {
       if (err instanceof ValidationError) {
         const map: Record<string, string> = {};
+        const orphans: string[] = [];
         for (const f of err.fields) {
-          map[f.field] = f.message;
+          if (VISIBLE_FIELDS.has(f.field)) map[f.field] = f.message;
+          else orphans.push(f.field ? `${f.field}: ${f.message}` : f.message);
         }
         setFieldErrors(map);
+        if (orphans.length > 0 || Object.keys(map).length === 0) {
+          setGeneralError(orphans.join("; ") || err.message);
+        }
       } else if (err instanceof ConflictError) {
         onConflict?.(err);
         setGeneralError(err.message);
@@ -256,6 +283,11 @@ export function PropertiesPanel({ noteId, api: apiProp, onSaved, onConflict }: P
         </p>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+          {archived && (
+            <p role="status" style={{ margin: 0, fontSize: "var(--text-xs)", color: "var(--muted-foreground)" }}>
+              Nota arquivada: desarquive para editar as propriedades.
+            </p>
+          )}
           <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "var(--text-xs)" }}>
             <span>Título</span>
             <input
@@ -263,6 +295,7 @@ export function PropertiesPanel({ noteId, api: apiProp, onSaved, onConflict }: P
               aria-label="Título"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
+              disabled={archived}
               style={fieldStyle}
             />
             {errorText("title")}
@@ -272,6 +305,7 @@ export function PropertiesPanel({ noteId, api: apiProp, onSaved, onConflict }: P
             <span>Grande Área</span>
             <select
               aria-label="Grande Área"
+              disabled={archived}
               value={area}
               onChange={(e) => handleAreaChange(e.target.value)}
               style={fieldStyle}
@@ -290,6 +324,7 @@ export function PropertiesPanel({ noteId, api: apiProp, onSaved, onConflict }: P
             <span>Subárea</span>
             <select
               aria-label="Subárea"
+              disabled={archived}
               value={subarea}
               onChange={(e) => {
                 setSubarea(e.target.value);
@@ -315,6 +350,7 @@ export function PropertiesPanel({ noteId, api: apiProp, onSaved, onConflict }: P
             <span>Tipo (frontmatter)</span>
             <select
               aria-label="Tipo da nota"
+              disabled={archived}
               value={tipo}
               onChange={(e) => setTipo(e.target.value)}
               style={fieldStyle}
@@ -333,6 +369,7 @@ export function PropertiesPanel({ noteId, api: apiProp, onSaved, onConflict }: P
             <input
               type="text"
               aria-label="ID de criação"
+              disabled={archived}
               value={idCriacao}
               onChange={(e) => setIdCriacao(e.target.value)}
               style={{ ...fieldStyle, fontFamily: "var(--font-mono)" }}
@@ -345,6 +382,7 @@ export function PropertiesPanel({ noteId, api: apiProp, onSaved, onConflict }: P
             <input
               type="text"
               aria-label="Tags"
+              disabled={archived}
               value={tagsText}
               onChange={(e) => setTagsText(e.target.value)}
               placeholder="ia, rag, vetores"
@@ -357,6 +395,7 @@ export function PropertiesPanel({ noteId, api: apiProp, onSaved, onConflict }: P
             <span>Fontes (uma por linha)</span>
             <textarea
               aria-label="Fontes"
+              disabled={archived}
               rows={2}
               value={fontesText}
               onChange={(e) => setFontesText(e.target.value)}
@@ -370,7 +409,7 @@ export function PropertiesPanel({ noteId, api: apiProp, onSaved, onConflict }: P
               type="button"
               className="btn btn-primary"
               style={{ width: "100%", fontSize: "var(--text-xs)" }}
-              disabled={saving}
+              disabled={saving || archived}
               onClick={handleSave}
             >
               <Save size={13} aria-hidden="true" />
@@ -382,3 +421,4 @@ export function PropertiesPanel({ noteId, api: apiProp, onSaved, onConflict }: P
     </aside>
   );
 }
+
