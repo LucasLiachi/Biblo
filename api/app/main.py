@@ -10,12 +10,13 @@ from app import db
 from app.config import settings
 from app.middlewares.security import SESSION_COOKIE, SecurityMiddleware
 from app.routers.chat import router as chat_router
+from app.routers.clients import router as clients_router
 from app.routers.files import router as files_router
 from app.routers.index_routes import router as index_router
 from app.routers.mcp_routes import router as mcp_router
 from app.routers.search import router as search_router
 from app.routers.settings import router as settings_router
-from app.services import llm_settings
+from app.services import auth, llm_settings
 from app.services.embeddings import embeddings_client
 from app.services.indexer import Indexer, set_indexer
 
@@ -41,6 +42,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
     await indexer.stop()
     set_indexer(None)
+    await auth.drain_background()  # carimbos de last_used_at pendentes
     await db.close()
 
 
@@ -94,3 +96,4 @@ app.include_router(chat_router)
 app.include_router(settings_router)
 app.include_router(index_router)
 app.include_router(mcp_router)
+app.include_router(clients_router)
