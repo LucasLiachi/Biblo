@@ -70,6 +70,11 @@ class VaultNote:
     violations: list[Violation] = field(default_factory=list)
     dest_rel: str = ""  # caminho de destino (igual a `rel`, salvo pasta legada mapeada)
     mapped: bool = False
+    # Só a importação de bibliotecas legadas (principal.py) preenche estes campos; o second-brain os deixa no padrão.
+    archived: bool = False  # entra com status 'arquivada'
+    message: str = ""  # mensagem da revisão de importação (padrão: "Importação do second-brain: <rel>")
+    aliases: list[str] = field(default_factory=list)  # nomes antigos pelos quais outras notas a citam em [[wikilink]]
+    explicit_attachments: list[str] = field(default_factory=list)  # destino (pasta/nome) dos anexos ligados à nota
 
     @property
     def blocked(self) -> bool:
@@ -87,6 +92,8 @@ class VaultAttachment:
     violations: list[Violation] = field(default_factory=list)
     dest_rel: str = ""
     mapped: bool = False
+    mime: str | None = None  # explícito (importação legada); None = detecta pelo conteúdo
+    aliases: list[str] = field(default_factory=list)  # caminhos/nomes antigos pelos quais as notas citam o anexo
 
     @property
     def too_big(self) -> bool:
@@ -273,7 +280,15 @@ def _name_violations(stem: str, area: str | None, sub: str | None) -> list[Viola
     return out
 
 
-def build_note(root: Path, path: Path, taxonomy: Taxonomy | None) -> VaultNote | Skipped:
+def build_note(
+    root: Path,
+    path: Path,
+    taxonomy: Taxonomy | None,
+    *,
+    dest_parts: tuple[str, ...] | None = None,
+    slug: str | None = None,
+) -> VaultNote | Skipped:
+    """`dest_parts`/`slug` (importação legada) substituem pasta e nome do caminho; a checagem do CONTRATO é a mesma."""
     rel = path.relative_to(root).as_posix()
     try:
         text = path.read_bytes().decode("utf-8")
@@ -282,8 +297,12 @@ def build_note(root: Path, path: Path, taxonomy: Taxonomy | None) -> VaultNote |
     if "\x00" in text:
         return Skipped(rel, "contém o caractere NUL, que o Postgres não guarda")
     src_parts = tuple(Path(rel).parts[1:-1])  # abaixo de knowledge/
-    parts = map_parts(src_parts, taxonomy) if taxonomy is not None else src_parts  # pastas legadas → do CONTRATO
-    stem = path.stem
+    if dest_parts is not None:
+        parts = dest_parts
+        src_parts = ()
+    else:
+        parts = map_parts(src_parts, taxonomy) if taxonomy is not None else src_parts  # pastas legadas → do CONTRATO
+    stem = slug or path.stem
     folder = "/".join(("knowledge", *parts))
     violations = _folder_name_violations(parts)
     if msg := path_segment_error(stem, "O slug"):
@@ -353,7 +372,7 @@ def build_note(root: Path, path: Path, taxonomy: Taxonomy | None) -> VaultNote |
         is_moc=is_moc,
         text=text,
         violations=violations,
-        dest_rel=f"{folder}/{path.name}",
+        dest_rel=f"{folder}/{stem}{path.suffix}" if slug else f"{folder}/{path.name}",
         mapped=parts != src_parts,
     )
 
@@ -402,23 +421,34 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def build_attachment(root: Path, path: Path, taxonomy: Taxonomy | None) -> VaultAttachment:
+def build_attachment(
+    root: Path,
+    path: Path,
+    taxonomy: Taxonomy | None,
+    *,
+    dest_parts: tuple[str, ...] | None = None,
+    name: str | None = None,
+) -> VaultAttachment:
     rel = path.relative_to(root).as_posix()
     src_parts = tuple(Path(rel).parts[1:-1])
-    parts = map_parts(src_parts, taxonomy) if taxonomy is not None else src_parts  # pastas legadas → do CONTRATO
+    if dest_parts is not None:  # importação legada: destino explícito
+        parts, src_parts = dest_parts, ()
+    else:
+        parts = map_parts(src_parts, taxonomy) if taxonomy is not None else src_parts  # pastas legadas → do CONTRATO
+    name = name or path.name
     size = path.stat().st_size
     att = VaultAttachment(
         rel=rel,
         folder="/".join(("recursos", *parts)),
-        dest_rel="/".join(("recursos", *parts, path.name)),
+        dest_rel="/".join(("recursos", *parts, name)),
         mapped=parts != src_parts,
-        name=path.name,
+        name=name,
         size=size,
         sha256="" if size > MAX_ATTACHMENT_BYTES else _sha256_file(path),
         path=path,
     )
     att.violations += _folder_name_violations(parts)
-    if msg := path_segment_error(path.name, "O nome do anexo"):
+    if msg := path_segment_error(name, "O nome do anexo"):
         att.violations.append(Violation("nome_de_anexo_invalido", HARD, msg))
     if size > MAX_ATTACHMENT_BYTES:
         att.violations.append(

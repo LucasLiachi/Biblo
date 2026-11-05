@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -201,6 +202,7 @@ class Resolver:
     notes: list[tuple[str, str, str]]  # (pasta, slug, título)
     attachments: dict[str, str]  # nome|caminho (destino ou de origem no vault) em minúsculas → caminho de destino
     attachment_paths: dict[str, str]  # caminho citável no texto (destino ou de origem) → caminho de destino
+    note_aliases: dict[str, tuple[str, str]] = field(default_factory=dict)  # nome antigo (minúsculo) → (pasta, slug)
 
     def resolve_note(self, key: str) -> tuple[str, tuple[str, str] | None]:
         """('ok' | 'quebrado' | 'ambiguo', (pasta, slug) | None)."""
@@ -215,6 +217,8 @@ class Resolver:
             hits = [(f, s) for f, s, _ in self.notes if s.lower() == key] or [
                 (f, s) for f, s, t in self.notes if t.lower() == key
             ]
+            if not hits and key in self.note_aliases:  # nome antigo da nota (importação legada)
+                hits = [self.note_aliases[key]]
         if len(hits) == 1:
             return "ok", hits[0]
         return ("ambiguo" if hits else "quebrado"), None
@@ -237,6 +241,7 @@ def extract_refs(note: VaultNote, resolver: Resolver) -> NoteRefs:
             key = normalize_link_target(raw)
             if key:
                 refs.links[key] = refs.links.get(key, True) and heading
+    refs.attachments.update(d for d in note.explicit_attachments if d in resolver.attachment_paths.values())
     for rel, dest in resolver.attachment_paths.items():
         if rel in note.text:
             refs.attachments.add(dest)
@@ -286,7 +291,18 @@ def _err(rel: str, exc: Exception) -> dict[str, str]:
     return {"caminho": rel, "erro": str(detail)[:300]}
 
 
-async def run_import(pool: asyncpg.Pool, root: Path, library_slug: str, opts: Options | None = None) -> dict[str, Any]:
+ScanFn = Callable[[Path, Taxonomy | None], VaultScan]
+
+
+async def run_import(
+    pool: asyncpg.Pool,
+    root: Path,
+    library_slug: str,
+    opts: Options | None = None,
+    *,
+    scan_fn: ScanFn | None = None,
+) -> dict[str, Any]:
+    """`scan_fn` (importação legada, principal.py) substitui a varredura do vault; o resto do fluxo é o mesmo."""
     opts = opts or Options()
     root = root.resolve()
     if not root.is_dir():
@@ -296,7 +312,7 @@ async def run_import(pool: asyncpg.Pool, root: Path, library_slug: str, opts: Op
         lib = await conn.fetchrow("SELECT id::text AS id, contract_validation FROM biblo.libraries WHERE slug = $1", library_slug)
         contract = True if lib is None else bool(lib["contract_validation"])
         taxonomy = await load_taxonomy(conn) if contract else None
-    scan: VaultScan = scan_vault(root, taxonomy)
+    scan: VaultScan = (scan_fn or scan_vault)(root, taxonomy)
     library_id: str | None = lib["id"] if lib else None
     library_created = False
     if library_id is None and opts.apply:
@@ -449,7 +465,14 @@ async def run_import(pool: asyncpg.Pool, root: Path, library_slug: str, opts: Op
         if a.mapped and dest in text_paths and (a.folder, a.name, a.rel) not in att_collisions:
             text_paths[a.rel] = dest
             att_index[a.rel.lower()] = dest
-    resolver = Resolver(list(final_notes.values()), att_index, text_paths)
+    for a in scan.attachments:  # nomes/caminhos antigos do anexo (importação legada)
+        if (a.folder, a.name, a.rel) in att_collisions or (a.folder, a.name) not in pairs:
+            continue
+        for alias in a.aliases:
+            att_index.setdefault(alias.lower(), a.dest_rel)
+            text_paths.setdefault(alias, a.dest_rel)
+    note_aliases = {al.lower(): (n.folder, n.slug) for n in scan.notes if (n.folder, n.slug) in final_notes for al in n.aliases}
+    resolver = Resolver(list(final_notes.values()), att_index, text_paths, note_aliases)
 
     links_total = links_ok = links_ambiguous = 0
     broken: list[dict[str, Any]] = []
@@ -541,7 +564,7 @@ async def _apply_attachment(
     conn: asyncpg.Connection, library_id: str, att: VaultAttachment, action: str, created: list[str]
 ) -> None:
     data = att.path.read_bytes()
-    mime, _warn = sniff_mime(att.path, att.name)
+    mime = att.mime or sniff_mime(att.path, att.name)[0]
     if len(data) != att.size or hashlib.sha256(data).hexdigest() != att.sha256:
         raise RuntimeError("o arquivo mudou durante a leitura")
     folder_id = await ensure_folder(conn, library_id, att.folder, created)
@@ -576,10 +599,16 @@ async def _apply_note(
                 "subarea": n.subarea,
                 "frontmatter": n.frontmatter,
                 "body": n.body,
-                "save": {"type": "manual", "message": f"Importação do second-brain: {n.rel}"},
+                "save": {"type": "manual", "message": n.message or f"Importação do second-brain: {n.rel}"},
             },
             author=AUTHOR,
         )
+        if n.archived:  # veio arquivada da origem (lixeira): sem revisão nova, o corpo não mudou
+            await conn.execute(
+                "UPDATE biblo.notes SET status = 'arquivada', archived_at = now() WHERE library_id = $1::uuid"
+                " AND folder_id IS NOT DISTINCT FROM $2::uuid AND slug = $3",
+                library_id, folder_id, n.slug,
+            )  # fmt: skip
         return
     assert row is not None
     await lock_for_write(conn, row["id"], f'"{row["current_revision"]}"', allow_archived=True)
