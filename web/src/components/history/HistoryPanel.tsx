@@ -1,4 +1,4 @@
-import { Clock, Columns2, GitCompare, History, RotateCcw, Rows2, ShieldAlert } from "lucide-react";
+import { ArchiveRestore, Clock, Columns2, GitCompare, History, RotateCcw, Rows2, ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
@@ -29,9 +29,14 @@ export interface HistoryPanelProps {
   onRestored?: (note: Note) => void;
   /** Chamado se ocorrer conflito 409 ao restaurar. */
   onConflict?: (error: ConflictError) => void;
+  /** Chamado após desarquivar a nota (com a nota atualizada). */
+  onUnarchived?: (note: Note) => void;
   /** Fecha o painel/modal quando aplicável. */
   onClose?: () => void;
 }
+
+/** Revisões exibidas por vez na linha do tempo (a API devolve a lista completa). */
+export const HISTORY_PAGE_SIZE = 50;
 
 const AUTHOR_LABELS: Record<RevisionAuthor, string> = {
   humano: "Humano",
@@ -233,7 +238,7 @@ export function RevisionDiffView({ diff, mode = "side-by-side" }: RevisionDiffVi
                   wordBreak: "break-word",
                 }}
               >
-                <span style={{ color: "var(--muted)", textAlign: "right", userSelect: "none" }}>
+                <span style={{ color: "var(--muted-foreground)", textAlign: "right", userSelect: "none" }}>
                   {row.leftLine ?? ""}
                 </span>
                 <span>{row.leftOp === "remove" ? `- ${row.leftText}` : row.leftText}</span>
@@ -250,7 +255,7 @@ export function RevisionDiffView({ diff, mode = "side-by-side" }: RevisionDiffVi
                   wordBreak: "break-word",
                 }}
               >
-                <span style={{ color: "var(--muted)", textAlign: "right", userSelect: "none" }}>
+                <span style={{ color: "var(--muted-foreground)", textAlign: "right", userSelect: "none" }}>
                   {row.rightLine ?? ""}
                 </span>
                 <span>{row.rightOp === "add" ? `+ ${row.rightText}` : row.rightText}</span>
@@ -295,10 +300,10 @@ export function RevisionDiffView({ diff, mode = "side-by-side" }: RevisionDiffVi
                 wordBreak: "break-word",
               }}
             >
-              <span style={{ color: "var(--muted)", textAlign: "right", userSelect: "none" }}>
+              <span style={{ color: "var(--muted-foreground)", textAlign: "right", userSelect: "none" }}>
                 {line.old_line ?? ""}
               </span>
-              <span style={{ color: "var(--muted)", textAlign: "right", userSelect: "none" }}>
+              <span style={{ color: "var(--muted-foreground)", textAlign: "right", userSelect: "none" }}>
                 {line.new_line ?? ""}
               </span>
               <span>
@@ -321,6 +326,7 @@ export function HistoryPanel({
   api: apiProp,
   onRestored,
   onConflict,
+  onUnarchived,
   onClose,
 }: HistoryPanelProps) {
   const api = useMemo(() => apiProp ?? createApiV1(), [apiProp]);
@@ -336,6 +342,9 @@ export function HistoryPanel({
   const [diffLoading, setDiffLoading] = useState(false);
   const [restoringId, setRestoringId] = useState<Id | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [archived, setArchived] = useState(false);
+  const [unarchiving, setUnarchiving] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(HISTORY_PAGE_SIZE);
 
   useEffect(() => {
     if (currentRevisionProp !== undefined) {
@@ -348,13 +357,17 @@ export function HistoryPanel({
       setLoading(true);
       setError(null);
       try {
-        const list = await api.revisions.list(noteId, { signal });
+        const [list, note] = await Promise.all([
+          api.revisions.list(noteId, { signal }),
+          api.notes.get(noteId, { signal }),
+        ]);
         const sortedDesc = [...list].sort((a, b) => b.number - a.number);
         setRevisions(sortedDesc);
+        setArchived(note.status === "arquivada");
         if (sortedDesc.length > 0) {
           const latest = sortedDesc[0].number;
           if (currentRevisionProp === undefined) {
-            setActiveCurrentRev(latest);
+            setActiveCurrentRev(note.current_revision);
           }
           setToRev((prev) => prev ?? initialTo ?? latest);
           setFromRev((prev) => {
@@ -398,25 +411,55 @@ export function HistoryPanel({
     return () => ctrl.abort();
   }, [api, noteId, fromRev, toRev]);
 
+  const reloadList = async () => {
+    const list = await api.revisions.list(noteId);
+    setRevisions([...list].sort((a, b) => b.number - a.number));
+  };
+
+  const handleUnarchive = async () => {
+    setUnarchiving(true);
+    setError(null);
+    try {
+      const updated = await api.notes.unarchive(noteId, activeCurrentRev);
+      setActiveCurrentRev(updated.current_revision);
+      setArchived(false);
+      await reloadList();
+      onUnarchived?.(updated);
+    } catch (err) {
+      await recoverFromConflict(err, "Falha ao desarquivar a nota.");
+    } finally {
+      setUnarchiving(false);
+    }
+  };
+
+  /** 409: adota a revisão atual do servidor, recarrega a lista e pede nova tentativa. */
+  const recoverFromConflict = async (err: unknown, fallback: string) => {
+    if (err instanceof ConflictError) {
+      onConflict?.(err);
+      if (err.current) setActiveCurrentRev(err.current.number);
+      try {
+        await reloadList();
+      } catch {
+        /* a mensagem de conflito já informa o usuário */
+      }
+      setError("A nota mudou desde que o histórico foi aberto. A revisão atual foi atualizada: tente novamente.");
+    } else {
+      setError(err instanceof Error ? err.message : fallback);
+    }
+  };
+
   const handleRestore = async (rev: RevisionSummary) => {
     setRestoringId(rev.id);
     setError(null);
     try {
       const updated = await api.revisions.restore(noteId, rev.id, activeCurrentRev);
       setActiveCurrentRev(updated.current_revision);
-      const list = await api.revisions.list(noteId);
-      const sortedDesc = [...list].sort((a, b) => b.number - a.number);
-      setRevisions(sortedDesc);
+      await reloadList();
       setFromRev(rev.number);
       setToRev(updated.current_revision);
       onRestored?.(updated);
     } catch (err) {
-      if (err instanceof ConflictError) {
-        onConflict?.(err);
-        setError(err.message);
-      } else {
-        setError(err instanceof Error ? err.message : "Falha ao restaurar revisão.");
-      }
+      await recoverFromConflict(err, "Falha ao restaurar revisão.");
     } finally {
       setRestoringId(null);
     }
@@ -426,6 +469,9 @@ export function HistoryPanel({
     () => (hideAutosave ? revisions.filter((r) => r.type !== "autosave") : revisions),
     [revisions, hideAutosave],
   );
+
+  const shownRevisions = useMemo(() => visibleRevisions.slice(0, visibleCount), [visibleRevisions, visibleCount]);
+  const remaining = visibleRevisions.length - shownRevisions.length;
 
   return (
     <section
@@ -494,6 +540,29 @@ export function HistoryPanel({
         </div>
       )}
 
+      {archived && (
+        <div
+          role="status"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "var(--space-2)",
+            padding: "var(--space-2) var(--space-3)",
+            borderRadius: "var(--radius-md)",
+            background: "var(--status-warning-bg)",
+            color: "var(--status-warning-fg)",
+            fontSize: "var(--text-sm)",
+          }}
+        >
+          <span>Nota arquivada: desarquive para restaurar revisões.</span>
+          <button type="button" className="btn btn-secondary" disabled={unarchiving} onClick={handleUnarchive}>
+            <ArchiveRestore size={14} aria-hidden="true" />
+            <span>Desarquivar</span>
+          </button>
+        </div>
+      )}
+
       <div
         style={{
           display: "grid",
@@ -540,7 +609,7 @@ export function HistoryPanel({
                 gap: "var(--space-2)",
               }}
             >
-              {visibleRevisions.map((rev) => {
+              {shownRevisions.map((rev) => {
                 const isSelectedFrom = fromRev === rev.number;
                 const isSelectedTo = toRev === rev.number;
                 return (
@@ -579,7 +648,7 @@ export function HistoryPanel({
                         className="btn btn-secondary"
                         style={{ padding: "3px 8px", fontSize: "var(--text-xs)" }}
                         aria-label={`Restaurar v${rev.number}`}
-                        disabled={restoringId !== null}
+                        disabled={restoringId !== null || archived}
                         onClick={() => handleRestore(rev)}
                       >
                         <RotateCcw size={12} aria-hidden="true" />
@@ -634,6 +703,15 @@ export function HistoryPanel({
                 );
               })}
             </ul>
+          )}
+          {!loading && remaining > 0 && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setVisibleCount((c) => c + HISTORY_PAGE_SIZE)}
+            >
+              Carregar mais ({remaining} restantes)
+            </button>
           )}
         </div>
 
@@ -729,3 +807,4 @@ export function HistoryPanel({
     </section>
   );
 }
+

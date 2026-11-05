@@ -121,4 +121,95 @@ describe("HistoryPanel (ED-T03 — CA4)", () => {
     expect(matches.length).toBeGreaterThan(0);
     expect(container.querySelector("script")).toBeNull();
   });
+
+  it("nota arquivada: bloqueia Restaurar e oferece Desarquivar, que volta a nota para ativa", async () => {
+    const mock = createMockApi();
+    const api = createApiV1({ fetch: mock.fetch });
+    const cur = (await api.notes.get(FIXTURE_IDS.transformers)).current_revision;
+    await api.notes.archive(FIXTURE_IDS.transformers, cur);
+    const onUnarchived = vi.fn();
+
+    render(<HistoryPanel noteId={FIXTURE_IDS.transformers} api={api} onUnarchived={onUnarchived} />);
+
+    await screen.findByRole("list", { name: /linha do tempo/i });
+    expect((await screen.findByRole("status")).textContent).toMatch(/nota arquivada/i);
+    const restoreBtns = screen.getAllByRole("button", { name: /restaurar v/i });
+    for (const b of restoreBtns) expect((b as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: /desarquivar/i }));
+    await waitFor(() => expect(onUnarchived).toHaveBeenCalledTimes(1));
+    expect(mock.db.notes.find((n) => n.id === FIXTURE_IDS.transformers)?.status).toBe("ativa");
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /desarquivar/i })).toBeNull();
+    });
+    const after = screen.getAllByRole("button", { name: /restaurar v/i });
+    expect((after[0] as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("pagina o histórico: mostra 50 por vez e carrega mais sob demanda", async () => {
+    const mock = createMockApi();
+    const api = createApiV1({ fetch: mock.fetch });
+    const base = mock.db.revisions.find((r) => r.note_id === FIXTURE_IDS.transformers && r.number === 6)!;
+    for (let n = 7; n <= 120; n++) {
+      mock.db.revisions.push({ ...base, id: `rev-extra-${n}`, number: n, label: null, message: `extra ${n}` });
+    }
+    const note = mock.db.notes.find((x) => x.id === FIXTURE_IDS.transformers)!;
+    note.current_revision = 120;
+
+    render(<HistoryPanel noteId={FIXTURE_IDS.transformers} api={api} />);
+
+    const timeline = await screen.findByRole("list", { name: /linha do tempo/i });
+    expect(within(timeline).getAllByRole("listitem")).toHaveLength(50);
+    expect(within(timeline).getByText("extra 120")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /carregar mais/i }));
+    await waitFor(() => expect(within(timeline).getAllByRole("listitem")).toHaveLength(100));
+    fireEvent.click(screen.getByRole("button", { name: /carregar mais/i }));
+    await waitFor(() => expect(within(timeline).getAllByRole("listitem")).toHaveLength(120));
+    expect(screen.queryByRole("button", { name: /carregar mais/i })).toBeNull();
+  });
+
+  it("recupera de um 409 ao restaurar: atualiza a revisão atual e permite tentar de novo", async () => {
+    const mock = createMockApi();
+    const api = createApiV1({ fetch: mock.fetch });
+    const onConflict = vi.fn();
+    const onRestored = vi.fn();
+
+    // prop desatualizada (5) enquanto a nota está na v6
+    render(
+      <HistoryPanel
+        noteId={FIXTURE_IDS.transformers}
+        currentRevision={5}
+        api={api}
+        onConflict={onConflict}
+        onRestored={onRestored}
+      />,
+    );
+    await screen.findByRole("list", { name: /linha do tempo/i });
+
+    fireEvent.click(screen.getByRole("button", { name: /restaurar v4/i }));
+    await waitFor(() => expect(onConflict).toHaveBeenCalledTimes(1));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/mudou/i);
+    // botões voltam a ficar habilitados e a revisão atual foi atualizada
+    await waitFor(() => {
+      expect((screen.getByRole("button", { name: /restaurar v4/i }) as HTMLButtonElement).disabled).toBe(false);
+    });
+    expect(screen.getByText(/v6 atual/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /restaurar v4/i }));
+    await waitFor(() => expect(onRestored).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("não usa o token --muted como cor de texto (contraste AA)", async () => {
+    const mock = createMockApi();
+    const api = createApiV1({ fetch: mock.fetch });
+    const { container } = render(
+      <HistoryPanel noteId={FIXTURE_IDS.transformers} currentRevision={6} api={api} initialFrom={1} initialTo={4} />,
+    );
+    await screen.findByText(/Resumo Executivo/);
+    const all = Array.from(container.querySelectorAll<HTMLElement>("*"));
+    expect(all.some((el) => el.getAttribute("style")?.includes("var(--muted)"))).toBe(false);
+  });
 });
