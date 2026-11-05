@@ -52,7 +52,7 @@ describe("SaveBar: acessibilidade", () => {
     await mount();
     getByRole("group", "Salvamento da nota");
     const salvar = getByRole("button", "Salvar");
-    expect(salvar.getAttribute("aria-keyshortcuts")).toBe("Control+S");
+    expect(salvar.getAttribute("aria-keyshortcuts")).toBe("Control+S Meta+S");
     expect(salvar.getAttribute("title")).toMatch(/Ctrl\+S/);
     getByRole("button", "Salvar versão…");
     getByRole("button", "Descartar alterações");
@@ -128,6 +128,19 @@ describe("SaveBar: cada opção gera a revisão certa (CA3)", () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  it("Enter repetido enquanto grava não cria versões nomeadas duplicadas", async () => {
+    await mount();
+    act(() => setBody("versão"));
+    click(getByRole("button", "Salvar versão…"));
+    const dialog = getByRole("dialog", "Salvar versão");
+    const label = getByRole("textbox", /Rótulo/, dialog);
+    type(label, "uma só");
+    keydown(label, { key: "Enter" });
+    keydown(label, { key: "Enter" });
+    await flush();
+    expect(saveTypes()).toEqual(["nomeada"]);
+  });
+
   it("Descartar alterações pede confirmação e restaura a última revisão não-autosave", async () => {
     await mount();
     act(() => setBody("jogar fora"));
@@ -138,6 +151,28 @@ describe("SaveBar: cada opção gera a revisão certa (CA3)", () => {
     const restore = mock.calls.find((c) => c.method === "POST" && c.path.includes("/restore/"));
     expect(restore).toBeTruthy();
     expect(saveTypes()).toEqual([]);
+    expect(statusText()).toContain("Salvo");
+  });
+});
+
+describe("SaveBar: 409 no Descartar (revisão do ED-T02)", () => {
+  it("o modal oferece recarregar ou descartar de novo, nunca manter a minha", async () => {
+    await mount();
+    const rev = mock.db.notes.find((n) => n.id === ID)!.current_revision;
+    await act(async () => {
+      await api.notes.update(ID, { body: "do servidor" }, rev, { type: "manual" });
+    });
+    act(() => setBody("lixo"));
+    click(getByRole("button", "Descartar alterações"));
+    click(getByRole("button", "Descartar", getByRole("dialog", "Descartar alterações?")));
+    await flush();
+    const dialog = getByRole("dialog", "Conflito de versões");
+    expect(queryByRole("button", "Manter a minha e salvar por cima", dialog)).toBeNull();
+    getByRole("button", "Recarregar a versão do servidor", dialog);
+    click(getByRole("button", "Descartar de novo", dialog));
+    await flush();
+    expect(queryByRole("dialog", "Conflito de versões")).toBeNull();
+    expect(mock.calls.some((c) => c.method === "PATCH" && JSON.stringify(c.body).includes("lixo"))).toBe(false);
     expect(statusText()).toContain("Salvo");
   });
 });

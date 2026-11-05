@@ -2,7 +2,7 @@ import { act, cleanup, renderHook } from "./useSave.testkit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createApiV1, createMockApi, FIXTURE_IDS, type MockApi } from "../api/v1";
-import { AUTOSAVE_DELAY_MS, AUTOSAVE_STORAGE_KEY, useSave, type UseSaveResult } from "./useSave";
+import { AUTOSAVE_DELAY_MS, AUTOSAVE_STORAGE_KEY, SAVE_TIMEOUT_MS, useSave, type UseSaveResult } from "./useSave";
 
 const ID = FIXTURE_IDS.transformers; // 6 revisões: a última é autosave, a última não-autosave é a v5 (restauracao)
 
@@ -311,6 +311,203 @@ describe("useSave: erro", () => {
     expect(current().status).toBe("carregando");
     await flush();
     expect(current().note?.id).toBe(FIXTURE_IDS.attention);
+    expect(current().status).toBe("salvo");
+  });
+});
+
+describe("useSave: troca de nota e desmontagem não perdem o rascunho (revisão do ED-T02)", () => {
+  function patchesTo(id: string) {
+    return patches().filter((c) => c.path === `/notes/${id}`);
+  }
+
+  it("editar e trocar de nota sem esperar grava o rascunho na nota antiga", async () => {
+    const { current, hook } = await setup();
+    const rev = current().note!.current_revision;
+    act(() => current().setBody("rascunho da antiga"));
+    hook.rerender({ id: FIXTURE_IDS.attention });
+    await flush();
+    expect(patchesTo(ID)).toHaveLength(1);
+    expect(patchesTo(ID)[0].headers.get("If-Match")).toBe(`"${rev}"`);
+    expect(patchesTo(ID)[0].body).toMatchObject({ body: "rascunho da antiga", save: { type: "autosave" } });
+    expect(mock.db.notes.find((n) => n.id === ID)!.body).toBe("rascunho da antiga");
+    expect(current().note?.id).toBe(FIXTURE_IDS.attention);
+    expect(current().pendingConflicts).toEqual([]);
+  });
+
+  it("desmontar também grava o rascunho", async () => {
+    const { current, hook } = await setup();
+    act(() => current().setBody("antes de fechar"));
+    hook.unmount();
+    await flush();
+    expect(mock.db.notes.find((n) => n.id === ID)!.body).toBe("antes de fechar");
+  });
+
+  it("grava mesmo com o autosave desligado (não perder dados)", async () => {
+    const { current, hook } = await setup();
+    act(() => current().setAutosave(false));
+    act(() => current().setBody("sem autosave"));
+    hook.rerender({ id: FIXTURE_IDS.attention });
+    await flush();
+    expect(saveTypes()).toEqual(["autosave"]);
+  });
+
+  it("gravação em andamento na troca: o resto vai depois, com a revisão que ela devolveu", async () => {
+    let release: () => void = () => {};
+    const held: typeof fetch = async (input, init) => {
+      if (init?.method === "PATCH") await new Promise<void>((r) => (release = r));
+      return mock.fetch(input, init);
+    };
+    const { current, hook } = await setup({ fetch: held });
+    const rev = current().note!.current_revision;
+    act(() => current().setBody("um"));
+    await advance(AUTOSAVE_DELAY_MS);
+    act(() => current().setBody("um dois"));
+    hook.rerender({ id: FIXTURE_IDS.attention });
+    release();
+    await flush();
+    release();
+    await flush();
+    expect(patchesTo(ID).map((c) => c.headers.get("If-Match"))).toEqual([`"${rev}"`, `"${rev + 1}"`]);
+    expect(mock.db.notes.find((n) => n.id === ID)!.body).toBe("um dois");
+    expect(current().pendingConflicts).toEqual([]);
+  });
+
+  it("gravação em andamento que já cobre tudo não é repetida", async () => {
+    let release: () => void = () => {};
+    const held: typeof fetch = async (input, init) => {
+      if (init?.method === "PATCH") await new Promise<void>((r) => (release = r));
+      return mock.fetch(input, init);
+    };
+    const { current, hook } = await setup({ fetch: held });
+    act(() => current().setBody("tudo"));
+    await advance(AUTOSAVE_DELAY_MS);
+    hook.rerender({ id: FIXTURE_IDS.attention });
+    release();
+    await flush();
+    expect(patchesTo(ID)).toHaveLength(1);
+  });
+
+  it("409 no flush fica registrado como conflito pendente da nota anterior", async () => {
+    const { api, current, hook } = await setup();
+    const rev = current().note!.current_revision;
+    await api.notes.update(ID, { body: "outra aba" }, rev, { type: "manual" });
+    act(() => current().setBody("meu rascunho"));
+    hook.rerender({ id: FIXTURE_IDS.attention });
+    await flush();
+    expect(current().pendingConflicts).toHaveLength(1);
+    expect(current().pendingConflicts[0]).toMatchObject({
+      note_id: ID,
+      kind: "conflito",
+      patch: { body: "meu rascunho" },
+      current: { number: rev + 1, body: "outra aba" },
+    });
+    act(() => current().dismissPendingConflict(ID));
+    expect(current().pendingConflicts).toEqual([]);
+  });
+
+  it("conflito já aberto na troca vira pendente, sem gravar por cima", async () => {
+    const { api, current, hook } = await setup();
+    const rev = current().note!.current_revision;
+    await api.notes.update(ID, { body: "outra aba" }, rev, { type: "manual" });
+    act(() => current().setBody("minha"));
+    await advance(AUTOSAVE_DELAY_MS);
+    expect(current().status).toBe("conflito");
+    const before = patches().length;
+    hook.rerender({ id: FIXTURE_IDS.attention });
+    await flush();
+    expect(patches()).toHaveLength(before);
+    expect(current().pendingConflicts[0]).toMatchObject({ note_id: ID, kind: "conflito", patch: { body: "minha" } });
+  });
+
+  it("beforeunload avisa enquanto houver rascunho não salvo", async () => {
+    const { current } = await setup();
+    const fire = () => {
+      const e = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    expect(fire()).toBe(false);
+    act(() => current().setBody("não salvo"));
+    expect(fire()).toBe(true);
+    await act(async () => {
+      await current().save();
+    });
+    expect(fire()).toBe(false);
+  });
+});
+
+describe("useSave: conflito no Descartar (revisão do ED-T02)", () => {
+  async function discardConflict() {
+    const ctx = await setup();
+    const rev = ctx.current().note!.current_revision;
+    await ctx.api.notes.update(ID, { body: "outra aba" }, rev, { type: "manual" });
+    act(() => ctx.current().setBody("lixo que quero descartar"));
+    await act(async () => {
+      expect(await ctx.current().discard()).toMatchObject({ outcome: "conflito" });
+    });
+    return ctx;
+  }
+
+  it("registra que a ação era descartar", async () => {
+    const { current } = await discardConflict();
+    expect(current().conflict?.attempted).toEqual({ type: "descartar" });
+  });
+
+  it("'manter a minha' não grava o que se queria descartar", async () => {
+    const { current } = await discardConflict();
+    await act(async () => {
+      expect(await current().resolveConflict("minha")).toMatchObject({ outcome: "ignorado" });
+    });
+    expect(patches().some((c) => JSON.stringify(c.body).includes("lixo"))).toBe(false);
+    expect(current().status).toBe("conflito");
+  });
+
+  it("'descartar de novo' repete o descarte sobre a revisão nova", async () => {
+    const { current } = await discardConflict();
+    await act(async () => {
+      expect(await current().resolveConflict("descartar")).toMatchObject({ outcome: "salvo" });
+    });
+    expect(patches().some((c) => JSON.stringify(c.body).includes("lixo"))).toBe(false);
+    expect(current().conflict).toBeNull();
+    expect(current().body).toBe("outra aba");
+    expect(current().dirty).toBe(false);
+    expect(current().status).toBe("salvo");
+  });
+});
+
+describe("useSave: falhas na resolução e fila travada (revisão do ED-T02)", () => {
+  it("recarregar a do servidor devolve erro se o GET falhar", async () => {
+    const { api, current } = await setup();
+    const rev = current().note!.current_revision;
+    await api.notes.update(ID, { body: "outra aba" }, rev, { type: "manual" });
+    act(() => current().setBody("minha"));
+    await advance(AUTOSAVE_DELAY_MS);
+    mock.failNext({ method: "GET", path: `/notes/${ID}`, status: 500, detail: "fora" });
+    await act(async () => {
+      expect(await current().resolveConflict("servidor")).toMatchObject({ outcome: "erro" });
+    });
+    expect(current().status).toBe("conflito");
+    expect(current().error).toBeTruthy();
+  });
+
+  it("gravação que não responde em 30 s libera a fila e marca erro", async () => {
+    let hang = true;
+    const hanging: typeof fetch = (input, init) =>
+      init?.method === "PATCH" && hang ? new Promise<Response>(() => {}) : mock.fetch(input, init);
+    const { current } = await setup({ fetch: hanging });
+    act(() => current().setBody("travada"));
+    let first: Promise<unknown> = Promise.resolve();
+    act(() => {
+      first = current().save();
+    });
+    await advance(SAVE_TIMEOUT_MS);
+    await expect(first).resolves.toMatchObject({ outcome: "erro" });
+    expect(current().status).toBe("erro");
+    expect(current().dirty).toBe(true);
+    hang = false;
+    await act(async () => {
+      expect(await current().save()).toMatchObject({ outcome: "salvo" });
+    });
     expect(current().status).toBe("salvo");
   });
 });

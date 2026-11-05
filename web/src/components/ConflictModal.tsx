@@ -44,8 +44,11 @@ interface NoteConflictModalProps {
   mine: string;
   /** Revisão atual no servidor, do corpo do 409 (`ConflictErrorV1.current`). */
   current: NoteRevision | null;
+  /** `descartar`: o 409 veio do Descartar; "manter a minha" some e entra "Descartar de novo". */
+  mode?: "salvar" | "descartar";
   onReload: () => void;
   onOverwrite: () => void;
+  onDiscardAgain?: () => void;
   /** "Decidir depois": fecha sem escolher; o conflito (e a pausa do autosave) continua. */
   onClose: () => void;
 }
@@ -58,7 +61,9 @@ const formatDate = (iso: string) => {
 function DiffView({ lines }: { lines: DiffLine[] }) {
   if (!lines.some((l) => l.op !== "equal")) return <p>O texto é igual; mudaram só outros campos da nota.</p>;
   return (
-    <pre className="conflict-diff" aria-label="Diferenças: − só no servidor, + só na sua versão">
+    <figure className="conflict-diff" style={{ margin: 0 }}>
+      <figcaption>Diferenças: − só no servidor, + só na sua versão</figcaption>
+      <pre>
       {lines.map((l, i) =>
         l.op === "equal" ? (
           <div key={i} className="diff-line">{"  "}{l.text}</div>
@@ -76,7 +81,8 @@ function DiffView({ lines }: { lines: DiffLine[] }) {
           </div>
         ),
       )}
-    </pre>
+      </pre>
+    </figure>
   );
 }
 
@@ -85,12 +91,13 @@ function DiffView({ lines }: { lines: DiffLine[] }) {
  * Mostra a revisão atual e o diff para a sua versão; nada é sobrescrito sem escolha explícita.
  * O primeiro botão (foco inicial) é o que não perde nada.
  */
-export function NoteConflictModal({ mine, current, onReload, onOverwrite, onClose }: NoteConflictModalProps) {
+export function NoteConflictModal({ mine, current, mode = "salvar", onReload, onOverwrite, onDiscardAgain, onClose }: NoteConflictModalProps) {
+  const discarding = mode === "descartar";
   return (
     <DialogFrame title="Conflito de versões" onClose={onClose} wide>
       {current ? (
         <p>
-          A nota mudou enquanto você editava: agora está na <strong>v{current.number}</strong> ({current.type}, por {current.author},{" "}
+          {discarding ? "A nota mudou antes de você descartar" : "A nota mudou enquanto você editava"}: agora está na <strong>v{current.number}</strong> ({current.type}, por {current.author},{" "}
           {formatDate(current.created_at)}). O autosave está pausado até você escolher.
         </p>
       ) : (
@@ -100,7 +107,11 @@ export function NoteConflictModal({ mine, current, onReload, onOverwrite, onClos
       <div className="dialog-actions">
         <button type="button" className="btn btn-secondary" onClick={onClose}>Decidir depois</button>
         <button type="button" className="btn btn-secondary" onClick={onReload}>Recarregar a versão do servidor</button>
-        <button type="button" className="btn btn-primary" onClick={onOverwrite}>Manter a minha e salvar por cima</button>
+        {discarding ? (
+          <button type="button" className="btn btn-primary" onClick={onDiscardAgain}>Descartar de novo</button>
+        ) : (
+          <button type="button" className="btn btn-primary" onClick={onOverwrite}>Manter a minha e salvar por cima</button>
+        )}
       </div>
     </DialogFrame>
   );

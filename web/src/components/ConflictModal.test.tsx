@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createFixtures, FIXTURE_IDS, type NoteRevision } from "../api/v1";
-import { cleanup, click, getByRole, render } from "../hooks/useSave.testkit";
+import { cleanup, click, getByRole, queryByRole, render } from "../hooks/useSave.testkit";
 import { NoteConflictModal } from "./ConflictModal";
 
 afterEach(() => cleanup());
@@ -24,6 +24,10 @@ describe("NoteConflictModal (409 da API v1)", () => {
     );
     const dialog = getByRole("dialog", "Conflito de versões");
     expect(dialog.textContent).toContain("v9");
+    const figure = dialog.querySelector("figure")!;
+    expect(figure).toBeTruthy();
+    expect(figure.querySelector("figcaption")?.textContent).toMatch(/Diferenças/);
+    expect(dialog.querySelector("pre")?.hasAttribute("aria-label")).toBe(false);
     expect(dialog.textContent).toContain("vegapunk");
     const removed = dialog.querySelectorAll("del");
     const added = dialog.querySelectorAll("ins");
@@ -41,6 +45,16 @@ describe("NoteConflictModal (409 da API v1)", () => {
     click(getByRole("button", "Manter a minha e salvar por cima"));
     click(getByRole("button", "Decidir depois"));
     expect([onReload.mock.calls.length, onOverwrite.mock.calls.length, onClose.mock.calls.length]).toEqual([1, 1, 1]);
+  });
+
+  it("no modo descartar, troca 'manter a minha' por 'descartar de novo'", () => {
+    const onDiscardAgain = vi.fn();
+    render(
+      <NoteConflictModal mine="a" current={revision("b")} mode="descartar" onReload={() => {}} onOverwrite={() => {}} onDiscardAgain={onDiscardAgain} onClose={() => {}} />,
+    );
+    expect(queryByRole("button", "Manter a minha e salvar por cima")).toBeNull();
+    click(getByRole("button", "Descartar de novo"));
+    expect(onDiscardAgain).toHaveBeenCalledTimes(1);
   });
 
   it("sem a revisão atual no 409, avisa e ainda permite escolher", () => {

@@ -24,8 +24,19 @@ export function render(ui: ReactElement) {
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => root.render(ui));
-  mounted.push({ root, container });
-  return { container, rerender: (next: ReactElement) => act(() => root.render(next)) };
+  const entry = { root, container };
+  mounted.push(entry);
+  return {
+    container,
+    rerender: (next: ReactElement) => act(() => root.render(next)),
+    unmount: () => {
+      const i = mounted.indexOf(entry);
+      if (i < 0) return;
+      mounted.splice(i, 1);
+      act(() => root.unmount());
+      container.remove();
+    },
+  };
 }
 
 export function renderHook<P, R>(hook: (props: P) => R, options: { initialProps: P }) {
@@ -35,7 +46,7 @@ export function renderHook<P, R>(hook: (props: P) => R, options: { initialProps:
     return null;
   }
   const view = render(createElement(Probe, { props: options.initialProps }));
-  return { result, rerender: (props: P) => view.rerender(createElement(Probe, { props })) };
+  return { result, rerender: (props: P) => view.rerender(createElement(Probe, { props })), unmount: view.unmount };
 }
 
 const IMPLICIT: Record<string, string> = { BUTTON: "button", TEXTAREA: "textbox", H2: "heading", H3: "heading" };

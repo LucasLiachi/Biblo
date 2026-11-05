@@ -5,9 +5,15 @@
  * - `save()` (Ctrl+S) → `manual`; `saveVersion(rótulo, mensagem?)` → `nomeada`.
  * - `discard()` volta para a última revisão não-autosave (`revisions.restore` se houve autosave depois dela).
  * - Toda escrita leva `If-Match` com a `current_revision` conhecida; 409 abre `conflict` e pausa o autosave
- *   até `resolveConflict("servidor" | "minha")`.
+ *   até `resolveConflict("servidor" | "minha")` (ou `"descartar"`, quando o 409 veio do Descartar).
+ * - Trocar de nota ou desmontar **grava o rascunho pendente** na nota anterior (revisão `autosave`), com a
+ *   revisão mais recente que a fila conhece. Decisão do planner (revisão do ED-T02): esse flush, e o `flush()`
+ *   público, gravam **mesmo com o autosave desligado**, porque perder o rascunho é pior que uma revisão a mais.
+ *   Um 409 (ou erro) nesse flush não é engolido: vai para `pendingConflicts`, para a interface mostrar.
+ * - `beforeunload` avisa enquanto houver rascunho não gravado ou gravação em andamento.
  *
- * As gravações são serializadas (uma de cada vez): a seguinte usa a revisão devolvida pela anterior.
+ * As operações são serializadas (uma de cada vez): a seguinte usa a revisão devolvida pela anterior.
+ * Cada uma tem prazo (`SAVE_TIMEOUT_MS`, 30 s): se estourar, a fila segue e o estado vira `erro`.
  * O editor lê `body` e chama `setBody`; quando o conteúdo é trocado por fora (descartar, recarregar),
  * `contentVersion` incrementa para o editor recarregar o documento.
  */
@@ -17,14 +23,31 @@ import { ConflictErrorV1, lastNonAutosave, type ApiV1, type Id, type Note, type 
 
 export const AUTOSAVE_DELAY_MS = 5000;
 export const AUTOSAVE_STORAGE_KEY = "biblo.autosave";
+export const SAVE_TIMEOUT_MS = 30_000;
+const TIMEOUT_MESSAGE = "A gravação não respondeu em 30 s. As alterações continuam no editor.";
 
 export type SaveStatus = "carregando" | "salvo" | "autosalvo" | "alterado" | "salvando" | "conflito" | "erro";
 
 export interface SaveConflict {
   /** Revisão atual no servidor (do corpo do 409); `null` se a API não mandou. */
   current: NoteRevision | null;
-  /** A gravação que deu conflito; "manter a minha" repete com o mesmo tipo (autosave vira manual: foi escolha humana). */
-  attempted: SaveOption;
+  /**
+   * A ação que deu conflito. "Manter a minha" repete a gravação com o mesmo tipo (autosave vira manual: foi escolha
+   * humana). Se era `descartar`, "manter a minha" não existe: só recarregar ou descartar de novo.
+   */
+  attempted: SaveOption | { type: "descartar" };
+}
+
+/** Rascunho de uma nota que ficou para trás (troca de nota/desmontagem) sem conseguir gravar. */
+export interface PendingConflict {
+  note_id: Id;
+  title: string;
+  kind: "conflito" | "erro";
+  /** O que não foi gravado. */
+  patch: NotePatch;
+  /** Revisão atual no servidor, quando o 409 mandou. */
+  current: NoteRevision | null;
+  message: string | null;
 }
 
 export type SaveOutcome =
@@ -42,6 +65,8 @@ export interface UseSaveOptions {
   storage?: Storage | null;
   /** Chamado depois de cada gravação bem-sucedida (nota devolvida pela API). */
   onSaved?: (note: Note) => void;
+  /** Prazo de cada operação da fila (padrão 30 s). */
+  timeoutMs?: number;
 }
 
 export interface UseSaveResult {
@@ -64,10 +89,13 @@ export interface UseSaveResult {
   save: (message?: string) => Promise<SaveOutcome>;
   saveVersion: (label: string, message?: string) => Promise<SaveOutcome>;
   discard: () => Promise<SaveOutcome>;
-  /** Grava agora o que estiver pendente como autosave (ex.: antes de trocar de nota). */
+  /** Grava agora o que estiver pendente como autosave, mesmo com o autosave desligado. */
   flush: () => Promise<SaveOutcome>;
-  reload: () => Promise<void>;
-  resolveConflict: (choice: "servidor" | "minha") => Promise<SaveOutcome>;
+  reload: () => Promise<SaveOutcome>;
+  resolveConflict: (choice: "servidor" | "minha" | "descartar") => Promise<SaveOutcome>;
+  /** Rascunhos de notas anteriores que não gravaram (409 ou erro no flush da troca de nota). */
+  pendingConflicts: PendingConflict[];
+  dismissPendingConflict: (noteId: Id) => void;
 }
 
 function defaultStorage(): Storage | null {
@@ -91,7 +119,7 @@ function messageOf(e: unknown): string {
 }
 
 export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResult {
-  const { api, delayMs = AUTOSAVE_DELAY_MS } = options;
+  const { api, delayMs = AUTOSAVE_DELAY_MS, timeoutMs = SAVE_TIMEOUT_MS } = options;
   const storage = options.storage === undefined ? defaultStorage() : options.storage;
 
   const [note, setNote] = useState<Note | null>(null);
@@ -101,8 +129,9 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
   const [conflict, setConflict] = useState<SaveConflict | null>(null);
   const [contentVersion, setContentVersion] = useState(0);
   const [autosave, setAutosaveState] = useState(() => readAutosavePreference(storage));
+  const [pendingConflicts, setPendingConflicts] = useState<PendingConflict[]>([]);
 
-  // Refs: os callbacks (timer, cadeia de gravações) leem sempre o valor mais recente.
+  // Refs: os callbacks (timer, fila de gravações) leem sempre o valor mais recente.
   const noteRef = useRef<Note | null>(null);
   const pendingRef = useRef<NotePatch | null>(null);
   const editSeq = useRef(0);
@@ -110,8 +139,12 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
   const autosaveRef = useRef(autosave);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const chain = useRef<Promise<unknown>>(Promise.resolve());
+  const inFlight = useRef(0);
   const generation = useRef(0);
   const lastSaveType = useRef<string | null>(null);
+  /** Por nota, independente da geração: a última revisão que a API devolveu e a última edição já gravada. */
+  const latestRev = useRef(new Map<Id, number>());
+  const savedSeq = useRef(new Map<Id, number>());
   const apiRef = useRef(api);
   apiRef.current = api;
   const onSavedRef = useRef(options.onSaved);
@@ -137,12 +170,58 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
     setConflict(c);
   };
 
-  /** Enfileira uma operação: uma gravação de cada vez, sempre sobre a revisão mais recente. */
-  const enqueue = useCallback(<T,>(op: () => Promise<T>): Promise<T> => {
-    const p = chain.current.then(op);
-    chain.current = p.catch(() => undefined);
-    return p;
-  }, []);
+  const recordSaved = (n: Note, seq: number) => {
+    latestRev.current.set(n.id, Math.max(latestRev.current.get(n.id) ?? 0, n.current_revision));
+    savedSeq.current.set(n.id, Math.max(savedSeq.current.get(n.id) ?? -1, seq));
+  };
+
+  const addPendingConflict = (c: PendingConflict) =>
+    setPendingConflicts((list) => [...list.filter((x) => x.note_id !== c.note_id), c]);
+
+  const dismissPendingConflict = useCallback(
+    (id: Id) => setPendingConflicts((list) => list.filter((x) => x.note_id !== id)),
+    [],
+  );
+
+  /** Erro de prazo na nota da geração `gen` (se ainda for a atual). */
+  const timeoutFor = (gen: number) => () => {
+    if (gen !== generation.current) return;
+    setError(TIMEOUT_MESSAGE);
+    setStatus(conflictRef.current ? "conflito" : "erro");
+  };
+
+  /**
+   * Enfileira uma operação: uma de cada vez, sempre sobre a revisão mais recente. Se não terminar em
+   * `timeoutMs`, a fila segue (`onTimeout` marca o erro); um resultado atrasado ainda é aplicado quando chegar.
+   */
+  const enqueue = useCallback(
+    (op: () => Promise<SaveOutcome>, onTimeout: () => void): Promise<SaveOutcome> => {
+      inFlight.current++;
+      const run = () =>
+        new Promise<SaveOutcome>((resolve) => {
+          const t = setTimeout(() => {
+            onTimeout();
+            resolve({ outcome: "erro", message: TIMEOUT_MESSAGE });
+          }, timeoutMs);
+          op().then(
+            (r) => {
+              clearTimeout(t);
+              resolve(r);
+            },
+            (e) => {
+              clearTimeout(t);
+              resolve({ outcome: "erro", message: messageOf(e) });
+            },
+          );
+        });
+      const p = chain.current.then(run).finally(() => {
+        inFlight.current--;
+      });
+      chain.current = p.catch(() => undefined);
+      return p;
+    },
+    [timeoutMs],
+  );
 
   const perform = useCallback(async (save: SaveOption, gen: number): Promise<SaveOutcome> => {
     const n = noteRef.current;
@@ -159,6 +238,8 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
     setError(null);
     try {
       const updated = await apiRef.current.notes.update(n.id, patch ?? { body: n.body }, n.current_revision, save);
+      recordSaved(updated, seq); // mesmo se a nota já foi trocada: o flush da troca usa isto
+      onSavedRef.current?.(updated);
       if (gen !== generation.current) return { outcome: "ignorado" };
       applyNote(updated);
       lastSaveType.current = save.type;
@@ -169,7 +250,6 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
         setStatus("alterado");
         scheduleRef.current();
       }
-      onSavedRef.current?.(updated);
       return { outcome: "salvo", note: updated };
     } catch (e) {
       if (gen !== generation.current) return { outcome: "ignorado" };
@@ -192,13 +272,41 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
     const gen = generation.current;
     timer.current = setTimeout(() => {
       timer.current = null;
-      void enqueue(() => perform({ type: "autosave" }, gen));
+      void enqueue(() => perform({ type: "autosave" }, gen), timeoutFor(gen));
     }, delayMs);
   }, [delayMs, enqueue, perform]);
   const scheduleRef = useRef(schedule);
   scheduleRef.current = schedule;
 
-  // Carregar a nota (e invalidar resultados atrasados da anterior).
+  /** Grava o rascunho de uma nota que saiu da tela (troca de nota ou desmontagem). Nunca engole um 409. */
+  const flushDetached = (n: Note, patch: NotePatch, seq: number) => {
+    const record = (kind: PendingConflict["kind"], current: NoteRevision | null, message: string | null) =>
+      addPendingConflict({ note_id: n.id, title: n.title, kind, patch, current, message });
+    void enqueue(
+      async (): Promise<SaveOutcome> => {
+        if ((savedSeq.current.get(n.id) ?? -1) >= seq) return { outcome: "ignorado" }; // a gravação em andamento já cobriu
+        const revision = Math.max(latestRev.current.get(n.id) ?? 0, n.current_revision);
+        try {
+          const updated = await apiRef.current.notes.update(n.id, patch, revision, { type: "autosave" });
+          recordSaved(updated, seq);
+          onSavedRef.current?.(updated);
+          return { outcome: "salvo", note: updated };
+        } catch (e) {
+          if (e instanceof ConflictErrorV1) {
+            record("conflito", e.current, e.message || null);
+            return { outcome: "conflito" };
+          }
+          const message = messageOf(e);
+          record("erro", null, message);
+          return { outcome: "erro", message };
+        }
+      },
+      () => record("erro", null, TIMEOUT_MESSAGE),
+    );
+  };
+
+  // Carregar a nota (e invalidar resultados atrasados da anterior). A carga entra na fila: se a nota anterior
+  // ainda está gravando (ou é a mesma, reaberta), lê depois da gravação.
   useEffect(() => {
     const gen = ++generation.current;
     clearTimer();
@@ -210,28 +318,51 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
     setPending(null);
     setConflict(null);
     setError(null);
-    if (!noteId) {
-      setStatus("carregando");
-      return;
-    }
     setStatus("carregando");
-    apiRef.current.notes.get(noteId).then(
-      (n) => {
-        if (gen !== generation.current) return;
-        applyNote(n);
-        setStatus("salvo");
-        setContentVersion((v) => v + 1);
-      },
-      (e) => {
-        if (gen !== generation.current) return;
-        setError(messageOf(e));
-        setStatus("erro");
-      },
-    );
+    if (noteId) {
+      void enqueue(async (): Promise<SaveOutcome> => {
+        try {
+          const n = await apiRef.current.notes.get(noteId);
+          if (gen !== generation.current) return { outcome: "ignorado" };
+          applyNote(n);
+          setStatus("salvo");
+          setContentVersion((v) => v + 1);
+          return { outcome: "salvo", note: n };
+        } catch (e) {
+          if (gen !== generation.current) return { outcome: "ignorado" };
+          const message = messageOf(e);
+          setError(message);
+          setStatus("erro");
+          return { outcome: "erro", message };
+        }
+      }, timeoutFor(gen));
+    }
     return () => {
       clearTimer();
+      const n = noteRef.current;
+      const patch = pendingRef.current;
+      const c = conflictRef.current;
+      if (!n || !patch) return;
+      if (c) {
+        // Conflito aberto: não grava por cima; o rascunho fica registrado (a não ser que a intenção fosse descartá-lo).
+        if (c.attempted.type !== "descartar")
+          addPendingConflict({ note_id: n.id, title: n.title, kind: "conflito", patch, current: c.current, message: null });
+        return;
+      }
+      flushDetached(n, patch, editSeq.current);
     };
   }, [noteId]);
+
+  // Aviso ao fechar/recarregar a página com rascunho não gravado.
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!pendingRef.current && inFlight.current === 0) return;
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
 
   const change = useCallback(
     (patch: NotePatch) => {
@@ -267,7 +398,7 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
     (message?: string) => {
       const gen = generation.current;
       clearTimer();
-      return enqueue(() => perform(message ? { type: "manual", message } : { type: "manual" }, gen));
+      return enqueue(() => perform(message ? { type: "manual", message } : { type: "manual" }, gen), timeoutFor(gen));
     },
     [enqueue, perform],
   );
@@ -279,7 +410,7 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
       const m = message?.trim();
       const gen = generation.current;
       clearTimer();
-      return enqueue(() => perform(m ? { type: "nomeada", label: l, message: m } : { type: "nomeada", label: l }, gen));
+      return enqueue(() => perform(m ? { type: "nomeada", label: l, message: m } : { type: "nomeada", label: l }, gen), timeoutFor(gen));
     },
     [enqueue, perform],
   );
@@ -287,16 +418,17 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
   const flush = useCallback(() => {
     const gen = generation.current;
     clearTimer();
-    return enqueue(() => perform({ type: "autosave" }, gen));
+    return enqueue(() => perform({ type: "autosave" }, gen), timeoutFor(gen));
   }, [enqueue, perform]);
 
-  const reloadNow = useCallback(async (gen: number) => {
+  /** Lê a nota do servidor e troca o conteúdo (descarta o rascunho e fecha o conflito). */
+  const reloadNow = useCallback(async (gen: number): Promise<SaveOutcome> => {
     const n = noteRef.current;
-    if (!n) return;
+    if (!n) return { outcome: "ignorado" };
     setStatus("salvando");
     try {
       const fresh = await apiRef.current.notes.get(n.id);
-      if (gen !== generation.current) return;
+      if (gen !== generation.current) return { outcome: "ignorado" };
       clearTimer();
       applyNote(fresh);
       clearPending();
@@ -306,70 +438,91 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
       setError(null);
       setStatus("salvo");
       setContentVersion((v) => v + 1);
+      return { outcome: "salvo", note: fresh };
     } catch (e) {
-      if (gen !== generation.current) return;
-      setError(messageOf(e));
+      if (gen !== generation.current) return { outcome: "ignorado" };
+      const message = messageOf(e);
+      setError(message);
       setStatus(conflictRef.current ? "conflito" : "erro");
+      return { outcome: "erro", message };
     }
   }, []);
 
   const reload = useCallback(() => {
     const gen = generation.current;
-    return enqueue(() => reloadNow(gen));
+    return enqueue(() => reloadNow(gen), timeoutFor(gen));
   }, [enqueue, reloadNow]);
+
+  /** Volta para a última revisão não-autosave (restaura se houve autosave depois dela). */
+  const discardNow = useCallback(async (gen: number): Promise<SaveOutcome> => {
+    const n = noteRef.current;
+    if (!n || gen !== generation.current || conflictRef.current) return { outcome: "ignorado" };
+    setStatus("salvando");
+    setError(null);
+    try {
+      const revisions = await apiRef.current.revisions.list(n.id);
+      if (gen !== generation.current) return { outcome: "ignorado" };
+      const target = lastNonAutosave(revisions);
+      let result = n;
+      if (target && target.number !== n.current_revision) {
+        result = await apiRef.current.revisions.restore(n.id, target.id, n.current_revision);
+        recordSaved(result, editSeq.current);
+        onSavedRef.current?.(result);
+        if (gen !== generation.current) return { outcome: "ignorado" };
+        applyNote(result);
+        lastSaveType.current = "restauracao";
+      }
+      clearPending();
+      editSeq.current++;
+      setStatus("salvo");
+      setContentVersion((v) => v + 1);
+      return { outcome: "salvo", note: result };
+    } catch (e) {
+      if (gen !== generation.current) return { outcome: "ignorado" };
+      if (e instanceof ConflictErrorV1) {
+        openConflict({ current: e.current, attempted: { type: "descartar" } });
+        setStatus("conflito");
+        return { outcome: "conflito" };
+      }
+      const message = messageOf(e);
+      setError(message);
+      setStatus("erro");
+      return { outcome: "erro", message };
+    }
+  }, []);
 
   const discard = useCallback(() => {
     const gen = generation.current;
     clearTimer();
-    return enqueue(async (): Promise<SaveOutcome> => {
-      const n = noteRef.current;
-      if (!n || gen !== generation.current || conflictRef.current) return { outcome: "ignorado" };
-      setStatus("salvando");
-      setError(null);
-      try {
-        const revisions = await apiRef.current.revisions.list(n.id);
-        if (gen !== generation.current) return { outcome: "ignorado" };
-        const target = lastNonAutosave(revisions);
-        let result = n;
-        if (target && target.number !== n.current_revision) {
-          result = await apiRef.current.revisions.restore(n.id, target.id, n.current_revision);
-          if (gen !== generation.current) return { outcome: "ignorado" };
-          applyNote(result);
-          lastSaveType.current = "restauracao";
-          onSavedRef.current?.(result);
-        }
-        clearPending();
-        editSeq.current++;
-        setStatus("salvo");
-        setContentVersion((v) => v + 1);
-        return { outcome: "salvo", note: result };
-      } catch (e) {
-        if (gen !== generation.current) return { outcome: "ignorado" };
-        if (e instanceof ConflictErrorV1) {
-          openConflict({ current: e.current, attempted: { type: "manual" } });
-          setStatus("conflito");
-          return { outcome: "conflito" };
-        }
-        const message = messageOf(e);
-        setError(message);
-        setStatus("erro");
-        return { outcome: "erro", message };
-      }
-    });
-  }, [enqueue]);
+    return enqueue(() => discardNow(gen), timeoutFor(gen));
+  }, [enqueue, discardNow]);
 
   const resolveConflict = useCallback(
-    (choice: "servidor" | "minha") => {
+    (choice: "servidor" | "minha" | "descartar") => {
       const gen = generation.current;
       return enqueue(async (): Promise<SaveOutcome> => {
         const c = conflictRef.current;
         const n = noteRef.current;
         if (!c || !n || gen !== generation.current) return { outcome: "ignorado" };
-        if (choice === "servidor") {
-          await reloadNow(gen);
-          return noteRef.current ? { outcome: "salvo", note: noteRef.current } : { outcome: "ignorado" };
+        if (choice === "servidor") return reloadNow(gen);
+        const wasDiscard = c.attempted.type === "descartar";
+        if (choice === "descartar") {
+          if (!wasDiscard) return { outcome: "ignorado" };
+          // Descartar de novo sobre a nota atual do servidor (corpo e revisão novos).
+          try {
+            const fresh = await apiRef.current.notes.get(n.id);
+            if (gen !== generation.current) return { outcome: "ignorado" };
+            applyNote(fresh);
+          } catch (e) {
+            const message = messageOf(e);
+            setError(message);
+            return { outcome: "erro", message };
+          }
+          openConflict(null);
+          return discardNow(gen);
         }
-        // "Manter a minha": a If-Match passa a ser a revisão atual que o modal mostrou.
+        // "Manter a minha": não existe quando a ação era descartar (gravaria o que se queria jogar fora).
+        if (wasDiscard) return { outcome: "ignorado" };
         let revision = c.current?.number ?? null;
         if (revision === null) {
           try {
@@ -380,14 +533,15 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
             return { outcome: "erro", message };
           }
         }
+        // A If-Match passa a ser a revisão atual que o modal mostrou.
         if (!pendingRef.current) pendingRef.current = { body: n.body };
         noteRef.current = { ...n, current_revision: revision };
         openConflict(null);
-        const again: SaveOption = c.attempted.type === "autosave" ? { type: "manual" } : c.attempted;
-        return perform(again, gen);
-      });
+        const attempted = c.attempted as SaveOption;
+        return perform(attempted.type === "autosave" ? { type: "manual" } : attempted, gen);
+      }, timeoutFor(gen));
     },
-    [enqueue, perform, reloadNow],
+    [enqueue, perform, reloadNow, discardNow],
   );
 
   return {
@@ -409,5 +563,7 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
     flush,
     reload,
     resolveConflict,
+    pendingConflicts,
+    dismissPendingConflict,
   };
 }

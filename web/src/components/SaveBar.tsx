@@ -22,15 +22,18 @@ function SaveVersionDialog({ save, onClose }: { save: UseSaveResult; onClose: ()
   const [message, setMessage] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false); // o estado chega tarde para um segundo Enter no mesmo tique
   const labelRef = useRef<HTMLInputElement>(null);
   const ids = useId();
 
   const submit = async () => {
+    if (busyRef.current) return;
     if (!label.trim()) {
       setError("Informe um rótulo para a versão.");
       labelRef.current?.focus();
       return;
     }
+    busyRef.current = true;
     setBusy(true);
     try {
       const result = await save.saveVersion(label, message);
@@ -39,6 +42,7 @@ function SaveVersionDialog({ save, onClose }: { save: UseSaveResult; onClose: ()
     } catch (e) {
       setError(e instanceof Error ? e.message : "Não foi possível salvar a versão.");
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -114,7 +118,7 @@ export function SaveBar({ save, shortcut = true }: SaveBarProps) {
       <button
         type="button"
         className="btn btn-primary"
-        aria-keyshortcuts="Control+S"
+        aria-keyshortcuts="Control+S Meta+S"
         title="Salvar (Ctrl+S)"
         disabled={loading || inConflict}
         onClick={() => void save.save()}
@@ -162,6 +166,8 @@ export function SaveBar({ save, shortcut = true }: SaveBarProps) {
         <NoteConflictModal
           mine={save.body}
           current={save.conflict.current}
+          mode={save.conflict.attempted.type === "descartar" ? "descartar" : "salvar"}
+          onDiscardAgain={() => void save.resolveConflict("descartar")}
           onReload={() => void save.resolveConflict("servidor")}
           onOverwrite={() => void save.resolveConflict("minha")}
           onClose={() => setConflictOpen(false)}
