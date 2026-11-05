@@ -123,20 +123,23 @@ export function CommandPalette({
       icon: <Search size={14} aria-hidden="true" />,
       run: close(() => onOpenPath(h.path, h.kind === "markdown" ? h.start_line : undefined)),
     }));
-    const commands: Item[] = [
-      { id: "cmd:note", group: "Comandos", label: "Nova nota", icon: <FilePlus2 size={14} aria-hidden="true" />, run: close(onNewNote) },
-      { id: "cmd:quick-switcher", group: "Comandos", label: "Quick Switcher (Ir para nota)", hint: "Ctrl+O", icon: <Search size={14} aria-hidden="true" />, run: close(onQuickSwitcher) },
-      { id: "cmd:rename", group: "Comandos", label: "Renomear ou mover nota atual", hint: "F2", icon: <Edit3 size={14} aria-hidden="true" />, run: close(onRenameNote) },
-      { id: "cmd:split", group: "Comandos", label: "Alternar divisão lado a lado", icon: <Columns2 size={14} aria-hidden="true" />, run: close(onToggleSplit) },
-      { id: "cmd:history", group: "Comandos", label: "Histórico de revisões da nota", icon: <History size={14} aria-hidden="true" />, run: close(onOpenHistory) },
-      { id: "cmd:deliveries", group: "Comandos", label: "Entregas do Vegapunk", icon: <Inbox size={14} aria-hidden="true" />, run: close(onOpenDeliveries) },
-      { id: "cmd:global-graph", group: "Comandos", label: "Grafo global do conhecimento", icon: <Network size={14} aria-hidden="true" />, run: close(onOpenGlobalGraph) },
-      { id: "cmd:health", group: "Comandos", label: "Saúde do conhecimento", icon: <Activity size={14} aria-hidden="true" />, run: close(onOpenHealth) },
-      { id: "cmd:attachments", group: "Comandos", label: "Biblioteca de anexos", icon: <Paperclip size={14} aria-hidden="true" />, run: close(onOpenAttachments) },
-      { id: "cmd:diagram", group: "Comandos", label: "Novo diagrama", icon: <Workflow size={14} aria-hidden="true" />, run: close(onNewDiagram) },
-      { id: "cmd:library", group: "Comandos", label: "Nova biblioteca", icon: <LibraryBig size={14} aria-hidden="true" />, run: close(onNewLibrary) },
-      { id: "cmd:theme", group: "Comandos", label: "Alternar tema claro/escuro", icon: <Moon size={14} aria-hidden="true" />, run: close(onToggleTheme) },
-    ].filter((c) => !q || c.label.toLowerCase().includes(q));
+    type Cmd = Item & { handler?: () => void };
+    const commands: Item[] = ([
+      { id: "cmd:note", group: "Comandos", label: "Nova nota", icon: <FilePlus2 size={14} aria-hidden="true" />, handler: onNewNote, run: close(onNewNote) },
+      { id: "cmd:quick-switcher", group: "Comandos", label: "Quick Switcher (Ir para nota)", hint: "Ctrl+O", icon: <Search size={14} aria-hidden="true" />, handler: onQuickSwitcher, run: close(onQuickSwitcher) },
+      { id: "cmd:rename", group: "Comandos", label: "Renomear ou mover nota atual", hint: "F2", icon: <Edit3 size={14} aria-hidden="true" />, handler: onRenameNote, run: close(onRenameNote) },
+      { id: "cmd:split", group: "Comandos", label: "Alternar divisão lado a lado", icon: <Columns2 size={14} aria-hidden="true" />, handler: onToggleSplit, run: close(onToggleSplit) },
+      { id: "cmd:history", group: "Comandos", label: "Histórico de revisões da nota", icon: <History size={14} aria-hidden="true" />, handler: onOpenHistory, run: close(onOpenHistory) },
+      { id: "cmd:deliveries", group: "Comandos", label: "Entregas do Vegapunk", icon: <Inbox size={14} aria-hidden="true" />, handler: onOpenDeliveries, run: close(onOpenDeliveries) },
+      { id: "cmd:global-graph", group: "Comandos", label: "Grafo global do conhecimento", icon: <Network size={14} aria-hidden="true" />, handler: onOpenGlobalGraph, run: close(onOpenGlobalGraph) },
+      { id: "cmd:health", group: "Comandos", label: "Saúde do conhecimento", icon: <Activity size={14} aria-hidden="true" />, handler: onOpenHealth, run: close(onOpenHealth) },
+      { id: "cmd:attachments", group: "Comandos", label: "Biblioteca de anexos", icon: <Paperclip size={14} aria-hidden="true" />, handler: onOpenAttachments, run: close(onOpenAttachments) },
+      { id: "cmd:diagram", group: "Comandos", label: "Novo diagrama", icon: <Workflow size={14} aria-hidden="true" />, handler: onNewDiagram, run: close(onNewDiagram) },
+      { id: "cmd:library", group: "Comandos", label: "Nova biblioteca", icon: <LibraryBig size={14} aria-hidden="true" />, handler: onNewLibrary, run: close(onNewLibrary) },
+      { id: "cmd:theme", group: "Comandos", label: "Alternar tema claro/escuro", icon: <Moon size={14} aria-hidden="true" />, handler: onToggleTheme, run: close(onToggleTheme) },
+    ] as Cmd[])
+      .filter((c) => c.handler && (!q || c.label.toLowerCase().includes(q)))
+      .map(({ handler: _h, ...c }) => c);
     return [...files, ...content, ...commands];
   }, [
     entries,

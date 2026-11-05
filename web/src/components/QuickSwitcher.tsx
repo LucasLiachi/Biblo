@@ -16,6 +16,7 @@ export function QuickSwitcher({ libraryId, api: apiProp, onSelectNote, onClose }
   const [query, setQuery] = useState("");
   const [notes, setNotes] = useState<NoteSummary[]>([]);
   const [selected, setSelected] = useState(0);
+  const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -27,11 +28,14 @@ export function QuickSwitcher({ libraryId, api: apiProp, onSelectNote, onClose }
     api.notes
       .list({ library_id: libraryId, q: query.trim() || undefined, limit: 20 }, { signal: ctrl.signal })
       .then((page) => {
+        setError(null);
         setNotes(page.items);
         setSelected(0);
       })
-      .catch(() => {
-        // Ignora cancelamento
+      .catch((err) => {
+        if (ctrl.signal.aborted || (err as Error)?.name === "AbortError") return;
+        setNotes([]);
+        setError(err instanceof Error && err.message ? err.message : "Não foi possível buscar as notas.");
       });
     return () => ctrl.abort();
   }, [api, libraryId, query]);
@@ -72,6 +76,11 @@ export function QuickSwitcher({ libraryId, api: apiProp, onSelectNote, onClose }
           <span className="kbd">Esc</span>
         </div>
 
+        {error && (
+          <div role="alert" className="field-error" style={{ padding: "var(--space-2) var(--space-3)" }}>
+            Falha na busca: {error}
+          </div>
+        )}
         <ul id="quick-switcher-results" className="command-results" role="listbox" aria-label="Notas encontradas">
           {notes.map((n, i) => (
             <li
@@ -89,7 +98,7 @@ export function QuickSwitcher({ libraryId, api: apiProp, onSelectNote, onClose }
               <span className="command-hint">{n.folder_path || n.slug}</span>
             </li>
           ))}
-          {notes.length === 0 && <li className="command-group">Nenhuma nota encontrada.</li>}
+          {notes.length === 0 && !error && <li className="command-group">Nenhuma nota encontrada.</li>}
         </ul>
       </div>
     </div>

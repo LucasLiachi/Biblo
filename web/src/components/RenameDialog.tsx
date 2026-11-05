@@ -12,6 +12,9 @@ import {
   type NoteRef,
   type RenameResult,
 } from "../api/v1";
+import { DialogFrame } from "./Dialog";
+
+const PREVIEW_DEBOUNCE_MS = 300;
 
 export interface RenameDialogProps {
   noteId: Id;
@@ -45,6 +48,8 @@ export function RenameDialog({
   const [previewCount, setPreviewCount] = useState<number>(0);
   const [affectedNotes, setAffectedNotes] = useState<NoteRef[]>([]);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  // Chave (slug|título|revisão) da prévia que já chegou; a confirmação só libera quando bate com a atual.
+  const [previewFor, setPreviewFor] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -73,34 +78,75 @@ export function RenameDialog({
     return () => ctrl.abort();
   }, [api, noteId]);
 
-  // Calcula em dry_run quantos links serão atualizados antes de confirmar (CA5)
+  const previewKey = note ? `${slug.trim()}|${title.trim()}|${note.current_revision}` : null;
+  const previewReady = previewKey !== null && previewFor === previewKey;
+
+  // Calcula em dry_run quantos links serão atualizados antes de confirmar (CA5), com debounce.
   useEffect(() => {
-    if (!note || mode !== "rename" || !slug.trim()) return;
+    if (!note || mode !== "rename") return;
+    if (!slug.trim()) {
+      setPreviewError(null);
+      return;
+    }
     let active = true;
+    const key = `${slug.trim()}|${title.trim()}|${note.current_revision}`;
     setPreviewError(null);
-    api.notes
-      .rename(
-        note.id,
-        { slug: slug.trim(), title: title.trim() || note.title, dry_run: true },
-        note.current_revision,
-      )
-      .then((res) => {
-        if (!active) return;
-        setPreviewCount(res.updated_links);
-        setAffectedNotes(res.affected_notes);
-      })
-      .catch((err) => {
-        if (!active) return;
-        if (err instanceof ValidationError) {
-          setPreviewError(err.fields.map((f) => f.message).join(" "));
-        } else {
-          setPreviewError(err instanceof Error ? err.message : "Slug inválido.");
-        }
-      });
+    const timer = setTimeout(() => {
+      api.notes
+        .rename(
+          note.id,
+          { slug: slug.trim(), title: title.trim() || note.title, dry_run: true },
+          note.current_revision,
+        )
+        .then((res) => {
+          if (!active) return;
+          setPreviewCount(res.updated_links);
+          setAffectedNotes(res.affected_notes);
+          setPreviewFor(key);
+        })
+        .catch((err) => {
+          if (!active) return;
+          if (err instanceof ConflictError) {
+            void adoptCurrent(err);
+          } else if (err instanceof ValidationError) {
+            setPreviewError(err.fields.map((f) => f.message).join(" "));
+          } else {
+            setPreviewError(err instanceof Error ? err.message : "Slug inválido.");
+          }
+        });
+    }, PREVIEW_DEBOUNCE_MS);
     return () => {
       active = false;
+      clearTimeout(timer);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, note, mode, slug, title]);
+
+  // 409: adota a revisão current devolvida (ou recarrega a nota) para a prévia e a confirmação usarem o If-Match certo.
+  const adoptCurrent = async (err: ConflictError) => {
+    if (!note) return;
+    const rev = err.current?.number;
+    if (typeof rev === "number") {
+      if (rev === note.current_revision) {
+        // Mesma revisão: recarregar não muda o If-Match; pare para não entrar em laço de 409.
+        setPreviewFor(null);
+        setError(`Conflito na revisão ${rev}, que já é a atual. Feche e reabra o diálogo ou tente novamente mais tarde.`);
+        return;
+      }
+      setNote({ ...note, current_revision: rev });
+    } else {
+      try {
+        setNote(await api.notes.get(note.id));
+      } catch {
+        setPreviewFor(null);
+        setError("A nota mudou e não foi possível recarregá-la. Feche e reabra o diálogo.");
+        return;
+      }
+    }
+    setError(
+      `A nota mudou${typeof rev === "number" ? ` (revisão ${rev})` : ""}. A prévia foi recalculada; confirme novamente.`,
+    );
+  };
 
   const handleConfirmRename = async () => {
     if (!note) return;
@@ -117,7 +163,7 @@ export function RenameDialog({
     } catch (err) {
       if (err instanceof ConflictError) {
         onConflict?.(err);
-        setError(err.message);
+        await adoptCurrent(err);
       } else if (err instanceof ValidationError) {
         setError(err.fields.map((f) => f.message).join(" "));
       } else {
@@ -143,7 +189,7 @@ export function RenameDialog({
     } catch (err) {
       if (err instanceof ConflictError) {
         onConflict?.(err);
-        setError(err.message);
+        await adoptCurrent(err);
       } else {
         setError(err instanceof Error ? err.message : "Falha ao mover a nota.");
       }
@@ -153,10 +199,9 @@ export function RenameDialog({
   };
 
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="dialog" role="dialog" aria-modal="true" aria-label="Renomear ou mover nota">
-        <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--space-2)" }}>
-          <h2 style={{ margin: 0 }}>Renomear e Mover</h2>
+    <DialogFrame title="Renomear e Mover" onClose={onClose}>
+      <>
+        <header style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "var(--space-2)" }}>
           <div className="view-mode-selector" role="tablist" aria-label="Operação">
             <button
               type="button"
@@ -215,6 +260,10 @@ export function RenameDialog({
               <div role="alert" className="field-error">
                 {previewError}
               </div>
+            ) : !previewReady ? (
+              <div aria-live="polite" style={{ fontSize: "var(--text-xs)" }}>
+                Calculando links afetados…
+              </div>
             ) : (
               <div
                 aria-live="polite"
@@ -233,7 +282,7 @@ export function RenameDialog({
                   <Link2 size={13} aria-hidden="true" />
                   <span>
                     {previewCount === 1
-                      ? "1 link será atualizado antes de confirmar"
+                      ? "1 link será atualizado"
                       : `${previewCount} links serão atualizados`}
                   </span>
                 </div>
@@ -254,7 +303,7 @@ export function RenameDialog({
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={submitting || Boolean(previewError)}
+                disabled={submitting || Boolean(previewError) || !previewReady}
                 onClick={handleConfirmRename}
               >
                 <ArrowRightLeft size={14} aria-hidden="true" />
@@ -299,7 +348,7 @@ export function RenameDialog({
             </div>
           </div>
         )}
-      </div>
-    </div>
+      </>
+    </DialogFrame>
   );
 }

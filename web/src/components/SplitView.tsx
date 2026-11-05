@@ -9,6 +9,8 @@ export interface SplitViewProps {
   primaryPreview: ReactNode;
   secondaryTitle?: string;
   secondaryContent?: ReactNode;
+  /** Modo controlado: quando informado, o pai decide (ex.: comando da paleta, preferência no localStorage). */
+  mode?: SplitMode;
   initialMode?: SplitMode;
   onModeChange?: (mode: SplitMode) => void;
 }
@@ -19,13 +21,16 @@ export function SplitView({
   primaryPreview,
   secondaryTitle = "Segunda nota",
   secondaryContent,
+  mode: modeProp,
   initialMode = "editor-preview",
   onModeChange,
 }: SplitViewProps) {
-  const [mode, setMode] = useState<SplitMode>(initialMode);
+  const [inner, setInner] = useState<SplitMode>(initialMode);
+  const controlled = modeProp !== undefined;
+  const mode = controlled ? modeProp : inner;
 
   const changeMode = (next: SplitMode) => {
-    setMode(next);
+    if (!controlled) setInner(next);
     onModeChange?.(next);
   };
 
