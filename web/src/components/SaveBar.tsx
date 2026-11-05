@@ -89,6 +89,7 @@ function SaveVersionDialog({ save, onClose }: { save: UseSaveResult; onClose: ()
 
 function PendingDraft({ item, onDismiss }: { item: PendingConflict; onDismiss: () => void }) {
   const [open, setOpen] = useState(false);
+  const diffId = useId();
   const name = item.title || item.note_id;
   const mine = item.patch.body;
   return (
@@ -97,32 +98,49 @@ function PendingDraft({ item, onDismiss }: { item: PendingConflict; onDismiss: (
       <span>
         {item.kind === "conflito" ? "mudou no servidor; o rascunho não foi gravado" : `não foi gravado (${item.message ?? "erro"})`}
       </span>{" "}
-      <button type="button" className="btn btn-secondary" aria-expanded={open} aria-label={`Ver diferença: ${name}`} onClick={() => setOpen(!open)}>
+      <button
+        type="button"
+        className="btn btn-secondary"
+        aria-expanded={open}
+        aria-controls={diffId}
+        aria-label={`Ver diferença: ${name}`}
+        onClick={() => setOpen(!open)}
+      >
         Ver diferença
       </button>{" "}
       <button type="button" className="btn btn-secondary" aria-label={`Dispensar: ${name}`} onClick={onDismiss}>
         Dispensar
       </button>
-      {open &&
-        (item.current && mine !== undefined ? (
-          <NoteDiff server={item.current.body} mine={mine} />
-        ) : (
-          <figure style={{ margin: 0 }}>
-            <figcaption>Seu rascunho (sem a versão do servidor para comparar)</figcaption>
-            <pre>{mine ?? JSON.stringify(item.patch, null, 2)}</pre>
-          </figure>
-        ))}
+      <div id={diffId} hidden={!open}>
+        {open &&
+          (item.current && mine !== undefined ? (
+            <NoteDiff server={item.current.body} mine={mine} />
+          ) : (
+            <figure style={{ margin: 0 }}>
+              <figcaption>Seu rascunho (sem a versão do servidor para comparar)</figcaption>
+              <pre>{mine ?? JSON.stringify(item.patch, null, 2)}</pre>
+            </figure>
+          ))}
+      </div>
     </li>
   );
 }
 
-/** Rascunhos de notas que saíram da tela sem gravar (409 ou erro no flush da troca/desmontagem). */
+/**
+ * Rascunhos de notas que saíram da tela sem gravar (409 ou erro no flush da troca/desmontagem).
+ * A região viva só anuncia o resumo; a lista e o diff ficam fora dela.
+ */
 function PendingDrafts({ save }: { save: UseSaveResult }) {
+  const headingId = useId();
+  const count = save.pendingConflicts.length;
   return (
-    <div aria-live="polite">
-      {save.pendingConflicts.length > 0 && (
-        <section role="region" aria-label="Rascunhos não gravados" className="save-bar-pending">
-          <h3>Rascunhos não gravados</h3>
+    <>
+      <div aria-live="polite" className="visually-hidden">
+        {count === 0 ? "" : count === 1 ? "1 rascunho não gravado" : `${count} rascunhos não gravados`}
+      </div>
+      {count > 0 && (
+        <section aria-labelledby={headingId} className="save-bar-pending">
+          <h3 id={headingId}>Rascunhos não gravados</h3>
           <ul>
             {save.pendingConflicts.map((item) => (
               <PendingDraft key={item.note_id} item={item} onDismiss={() => save.dismissPendingConflict(item.note_id)} />
@@ -130,7 +148,7 @@ function PendingDrafts({ save }: { save: UseSaveResult }) {
           </ul>
         </section>
       )}
-    </div>
+    </>
   );
 }
 
@@ -149,6 +167,7 @@ export function SaveBar({ save, shortcut = true }: SaveBarProps) {
   const canDiscard = !loading && !inConflict && (save.dirty || save.status === "autosalvo" || save.status === "erro");
 
   return (
+    <>
     <div className="save-bar" role="group" aria-label="Salvamento da nota" style={{ display: "flex", alignItems: "center", gap: "var(--space-2)" }}>
       <SaveStatusIndicator status={save.status} autosave={save.autosave} />
       <button
@@ -194,8 +213,6 @@ export function SaveBar({ save, shortcut = true }: SaveBarProps) {
         </span>
       )}
 
-      <PendingDrafts save={save} />
-
       {versionOpen && <SaveVersionDialog save={save} onClose={() => setVersionOpen(false)} />}
       {confirmDiscard && (
         <ConfirmDialog
@@ -223,5 +240,7 @@ export function SaveBar({ save, shortcut = true }: SaveBarProps) {
         />
       )}
     </div>
+    <PendingDrafts save={save} />
+    </>
   );
 }

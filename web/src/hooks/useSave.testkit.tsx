@@ -49,7 +49,7 @@ export function renderHook<P, R>(hook: (props: P) => R, options: { initialProps:
   return { result, rerender: (props: P) => view.rerender(createElement(Probe, { props })), unmount: view.unmount };
 }
 
-const IMPLICIT: Record<string, string> = { BUTTON: "button", TEXTAREA: "textbox", H2: "heading", H3: "heading" };
+const IMPLICIT: Record<string, string> = { BUTTON: "button", TEXTAREA: "textbox", H2: "heading", H3: "heading", SECTION: "region" };
 
 function roleOf(el: Element): string | null {
   const explicit = el.getAttribute("role");

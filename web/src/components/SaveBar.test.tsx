@@ -235,11 +235,20 @@ describe("SaveBar: rascunhos não gravados (pendingConflicts)", () => {
     await flush();
 
     const region = getByRole("region", "Rascunhos não gravados");
-    expect(region.closest("[aria-live]")?.getAttribute("aria-live")).toBe("polite");
+    expect(region.hasAttribute("role")).toBe(false);
+    expect(region.hasAttribute("aria-label")).toBe(false);
+    const heading = document.getElementById(region.getAttribute("aria-labelledby")!)!;
+    expect(heading.tagName).toBe("H3");
+    expect(region.closest("[aria-live]")).toBeNull(); // a lista fica fora da região viva
+    expect(region.closest(".save-bar")).toBeNull(); // logo depois da linha flex, não dentro
+    const live = [...document.querySelectorAll("[aria-live]")].find((el) => /rascunho/.test(el.textContent ?? ""))!;
+    expect(live.textContent).toBe("1 rascunho não gravado");
     expect(region.textContent).toContain(old.title);
     expect(region.querySelector("figure")).toBeNull();
-    click(getByRole("button", /^Ver diferença/, region));
-    const figure = region.querySelector("figure")!;
+    const toggle = getByRole("button", /^Ver diferença/, region);
+    click(toggle);
+    const controlled = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    const figure = controlled.querySelector("figure")!;
     expect(figure.querySelector("figcaption")?.textContent).toMatch(/Diferenças/);
     expect([...figure.querySelectorAll("ins")].map((x) => x.textContent)).toContain("meu rascunho");
     expect([...figure.querySelectorAll("del")].map((x) => x.textContent)).toContain("do servidor");

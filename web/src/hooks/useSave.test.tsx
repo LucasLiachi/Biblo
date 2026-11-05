@@ -558,3 +558,32 @@ describe("useSave: 3ª rodada da revisão do ED-T02", () => {
     expect(current().status).toBe("salvo");
   });
 });
+
+describe("useSave: 409 real depois de um autosave, sem edição nova (regressão do fix B)", () => {
+  async function autosavedThenOtherTab() {
+    const ctx = await setup();
+    act(() => ctx.current().setBody("autosalvo"));
+    await advance(AUTOSAVE_DELAY_MS);
+    expect(ctx.current().status).toBe("autosalvo");
+    const rev = ctx.current().note!.current_revision;
+    await ctx.api.notes.update(ID, { body: "outra aba" }, rev, { type: "manual" });
+    return { ...ctx, rev };
+  }
+
+  it("Salvar versão sem edição abre o conflito (não é 409 contra nós mesmos)", async () => {
+    const { current, rev } = await autosavedThenOtherTab();
+    await act(async () => {
+      expect(await current().saveVersion("v1")).toMatchObject({ outcome: "conflito" });
+    });
+    expect(current().status).toBe("conflito");
+    expect(current().conflict?.current?.number).toBe(rev + 1);
+  });
+
+  it("Salvar (promover o autosave a manual) também abre o conflito", async () => {
+    const { current } = await autosavedThenOtherTab();
+    await act(async () => {
+      expect(await current().save()).toMatchObject({ outcome: "conflito" });
+    });
+    expect(current().status).toBe("conflito");
+  });
+});

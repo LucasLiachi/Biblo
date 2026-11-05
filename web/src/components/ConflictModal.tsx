@@ -87,16 +87,16 @@ export function DiffView({ lines }: { lines: DiffLine[] }) {
   );
 }
 
-/**
- * 409 da API v1: a `current_revision` mudou (outra aba, renomeação de link, entrega do Vegapunk).
- * Mostra a revisão atual e o diff para a sua versão; nada é sobrescrito sem escolha explícita.
- * O primeiro botão (foco inicial) é o que não perde nada.
- */
 /** Diff entre o corpo no servidor e o seu. */
 export function NoteDiff({ server, mine }: { server: string; mine: string }) {
   return <DiffView lines={diffLines(server, mine)} />;
 }
 
+/**
+ * 409 da API v1: a `current_revision` mudou (outra aba, renomeação de link, entrega do Vegapunk).
+ * Mostra a revisão atual e o diff para a sua versão; nada é sobrescrito sem escolha explícita.
+ * O primeiro botão (foco inicial) é o que não perde nada.
+ */
 export function NoteConflictModal({ mine, current, mode = "salvar", onReload, onOverwrite, onDiscardAgain, onClose }: NoteConflictModalProps) {
   const discarding = mode === "descartar";
   return (

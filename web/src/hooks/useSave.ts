@@ -208,8 +208,23 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
 
   const addPendingConflict = recordPendingConflict;
   const dismissPendingConflict = useCallback((id: Id) => removePendingConflict(id), []);
-  /** A gravação `seq` desta nota já foi coberta por outra que deu certo (um 409 atrasado dela é contra nós mesmos). */
+  /** A gravação `seq` desta nota já foi coberta por outra que deu certo. */
   const covered = (id: Id, seq: number) => (savedSeq.current.get(id) ?? -1) >= seq;
+  /**
+   * 409 contra a nossa própria gravação: o conteúdo já foi coberto **e** a revisão atual do servidor é a última que
+   * nós gravamos (ex.: pedido que estourou o prazo e chegou depois de outro). Se outra aba gravou, a revisão atual
+   * é outra e o 409 é real, mesmo sem edição nova (promover autosave a manual, "Salvar versão" sem editar).
+   */
+  const ownConflict = (e: unknown, id: Id, seq: number) =>
+    e instanceof ConflictErrorV1 &&
+    covered(id, seq) &&
+    e.current !== null &&
+    e.current.number === latestRev.current.get(id);
+  /** Depois de ignorar um resultado, tira o estado de "salvando" se nada mais está na fila. */
+  const settleStatus = () => {
+    if (inFlight.current > 0 || conflictRef.current) return;
+    setStatus(pendingRef.current ? "alterado" : lastSaveType.current === "autosave" ? "autosalvo" : "salvo");
+  };
 
   /** Erro de prazo na nota da geração `gen` (se ainda for a atual). */
   const timeoutFor = (gen: number) => () => {
@@ -281,7 +296,10 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
       return { outcome: "salvo", note: updated };
     } catch (e) {
       if (gen !== generation.current) return { outcome: "ignorado" };
-      if (e instanceof ConflictErrorV1 && covered(n.id, seq)) return { outcome: "ignorado" };
+      if (ownConflict(e, n.id, seq)) {
+        settleStatus();
+        return { outcome: "ignorado" };
+      }
       if (e instanceof ConflictErrorV1) {
         clearTimer();
         openConflict({ current: e.current, attempted: save });
@@ -322,7 +340,7 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
           onSavedRef.current?.(updated);
           return { outcome: "salvo", note: updated };
         } catch (e) {
-          if (e instanceof ConflictErrorV1 && covered(n.id, seq)) return { outcome: "ignorado" };
+          if (ownConflict(e, n.id, seq)) return { outcome: "ignorado" };
           if (e instanceof ConflictErrorV1) {
             record("conflito", e.current, e.message || null);
             return { outcome: "conflito" };
