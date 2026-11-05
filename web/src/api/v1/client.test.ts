@@ -87,6 +87,22 @@ describe("transporte", () => {
     expect(r.calls[0].credentials).toBe("same-origin");
   });
 
+  it("reset() esquece a sessão conferida: a próxima chamada confere de novo (logout)", async () => {
+    let sessions = 0;
+    const fetchFn = (async (input: RequestInfo | URL) => {
+      if (String(input) === "/api/session") {
+        sessions++;
+        return sessionOk();
+      }
+      return jsonRes([]);
+    }) as typeof fetch;
+    const api = createApiV1({ fetch: fetchFn });
+    await api.libraries.list();
+    api.reset();
+    await api.libraries.list();
+    expect(sessions).toBe(2);
+  });
+
   it("sem sessão (session: null) não chama /api/session", async () => {
     const urls: string[] = [];
     const fetchFn = (async (input: RequestInfo | URL) => {

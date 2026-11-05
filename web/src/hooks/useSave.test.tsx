@@ -406,6 +406,27 @@ describe("useSave: troca de nota e desmontagem não perdem o rascunho (revisão 
     expect(current().pendingConflicts).toEqual([]);
   });
 
+  it("flush tardio que falha depois do logout não reaparece no store (geração da sessão)", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const slow: typeof fetch = async (input, init) => {
+      if (init?.method === "PATCH") {
+        await gate;
+        return new Response(JSON.stringify({ detail: "Sessão inválida." }), { status: 401, headers: { "Content-Type": "application/json" } });
+      }
+      return mock.fetch(input as string, init);
+    };
+    const { current, hook } = await setup({ fetch: slow });
+    act(() => current().setBody("rascunho secreto"));
+    hook.unmount(); // desmontagem: flush em voo
+    await flush();
+    clearPendingConflicts(); // logout
+    release();
+    await flush();
+    const again = await setup();
+    expect(again.current().pendingConflicts).toEqual([]);
+  });
+
   it("conflito já aberto na troca vira pendente, sem gravar por cima", async () => {
     const { api, current, hook } = await setup();
     const rev = current().note!.current_revision;

@@ -238,6 +238,10 @@ export function createApiV1(options: ApiV1Options = {}) {
     json<T>(path, { method: "POST", json: body, revision });
 
   return {
+    /** Esquece a sessão conferida (logout): a próxima chamada confere `GET /api/session` de novo. */
+    reset(): void {
+      session = null;
+    },
     /** Sessão humana (login com o token, conferir, sair). */
     session: sessionClient,
 
