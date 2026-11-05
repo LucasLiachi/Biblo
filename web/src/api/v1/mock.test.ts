@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createApiV1, type ApiV1 } from "./client";
+import { createApiV1, createSessionClient, TooManyRequestsError, type ApiV1 } from "./client";
 import { ConflictError, ForbiddenError, NotFoundError, UnauthorizedError, ValidationError } from "./errors";
 import { FIXTURE_IDS } from "./fixtures";
 import { createMockApi, type MockApi } from "./mock";
@@ -363,5 +363,95 @@ describe("mock server: falhas injetadas", () => {
     await api.notes.update(n.id, { body: "mudou" }, n.current_revision, { type: "manual" });
     const other = createApiV1({ fetch: createMockApi().fetch });
     expect((await other.notes.get(ID.embeddings)).body).not.toBe("mudou");
+  });
+});
+
+describe("mock server: sessão humana", () => {
+  it("por padrão a sessão já está aberta (testes dos outros tickets seguem iguais)", async () => {
+    expect(await createSessionClient({ fetch: mock.fetch }).check()).toBe(true);
+    expect(mock.session.authenticated).toBe(true);
+  });
+
+  it("sem sessão: a rota dá 401, o cliente sinaliza needsLogin; login com o token certo abre", async () => {
+    const m = createMockApi({ authenticated: false, token: "certo" });
+    const onNeedsLogin = vi.fn();
+    const a = createApiV1({ fetch: m.fetch, onNeedsLogin });
+    await expect(a.libraries.list()).rejects.toBeInstanceOf(UnauthorizedError);
+    expect(onNeedsLogin).toHaveBeenCalledTimes(1);
+    await expect(a.session.login("errado")).rejects.toMatchObject({ status: 401, message: "Token de sessão inválido." });
+    await a.session.login("certo");
+    expect(m.session.authenticated).toBe(true);
+    expect(await a.libraries.list()).toHaveLength(2);
+  });
+
+  it("expire() simula a expiração: o próximo pedido dá 401 e sinaliza needsLogin", async () => {
+    const onNeedsLogin = vi.fn();
+    const a = createApiV1({ fetch: mock.fetch, onNeedsLogin });
+    await a.libraries.list();
+    mock.session.expire();
+    await expect(a.libraries.list()).rejects.toBeInstanceOf(UnauthorizedError);
+    expect(onNeedsLogin).toHaveBeenCalledTimes(1);
+  });
+
+  it("logout fecha a sessão", async () => {
+    await api.session.logout();
+    expect(mock.session.authenticated).toBe(false);
+    expect(await api.session.check()).toBe(false);
+  });
+
+  it("422 para corpo inválido e 429 com Retry-After depois de 5 erros", async () => {
+    const m = createMockApi({ authenticated: false, token: "certo" });
+    const res = await m.fetch("/api/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    expect(res.status).toBe(422);
+    const s = createSessionClient({ fetch: m.fetch });
+    for (let i = 0; i < 5; i++) await expect(s.login("errado")).rejects.toMatchObject({ status: 401 });
+    const err = await s.login("certo").catch((e) => e);
+    expect(err).toBeInstanceOf(TooManyRequestsError);
+    expect(err.retryAfter).toBe(60);
+  });
+
+  it("POST sem Content-Type JSON (e sem multipart) é recusado com 415", async () => {
+    const n = await api.notes.get(ID.embeddings);
+    const res = await mock.fetch(`/api/v1/notes/${n.id}/move`, {
+      method: "POST",
+      headers: { "If-Match": `"${n.current_revision}"` },
+      body: JSON.stringify({ folder_id: null }),
+    });
+    expect(res.status).toBe(415);
+    const login = await mock.fetch("/api/session", { method: "POST", body: JSON.stringify({ token: "x" }) });
+    expect(login.status).toBe(415);
+  });
+});
+
+describe("mock server: paginação de GET /notes (igual ao servidor)", () => {
+  const many = () => {
+    const f = createMockApi().db;
+    const base = f.notes.find((n) => n.library_id === ID.rascunhos) ?? f.notes[0];
+    for (let i = 0; i < 1100; i++) f.notes.push({ ...structuredClone(base), id: `extra-${i}`, slug: `extra-${i}`, title: `Extra ${i}` });
+    return f;
+  };
+
+  it("sem limit devolve no máximo 100 e o total de verdade", async () => {
+    const a = createApiV1({ fetch: createMockApi({ seed: many }).fetch });
+    const page = await a.notes.list({});
+    expect(page.items).toHaveLength(100);
+    expect(page.total).toBeGreaterThan(1100);
+  });
+
+  it("limit até 1000 e offset paginam pelo total", async () => {
+    const a = createApiV1({ fetch: createMockApi({ seed: many }).fetch });
+    const first = await a.notes.list({ limit: 1000 });
+    expect(first.items).toHaveLength(1000);
+    const rest = await a.notes.list({ limit: 1000, offset: 1000 });
+    expect(first.items.length + rest.items.length).toBe(first.total);
+    expect(rest.items[0].id).not.toBe(first.items[0].id);
+  });
+
+  it("limit fora de 1..1000 ou offset negativo: 422 com loc de query", async () => {
+    for (const q of [{ limit: 1001 }, { limit: 0 }, { offset: -1 }]) {
+      const err = await api.notes.list(q).catch((e) => e);
+      expect(err).toBeInstanceOf(ValidationError);
+      expect(err.fields[0].field).toBe(Object.keys(q)[0]);
+    }
   });
 });

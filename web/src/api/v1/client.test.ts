@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createApiV1 } from "./client";
+import { createApiV1, createSessionClient, NEEDS_LOGIN_EVENT, TooManyRequestsError } from "./client";
 import * as v1 from "./index";
 import {
   ApiV1Error,
@@ -22,13 +22,15 @@ interface Call {
   signal?: AbortSignal | null;
 }
 
-/** fetch falso que grava as chamadas e responde com a fila de respostas (a sessão responde 200 sempre). */
+const sessionOk = () => jsonRes({ authenticated: true });
+
+/** fetch falso que grava as chamadas e responde com a fila de respostas (a sessão diz `authenticated: true` sempre). */
 function recorder(...responses: Array<Response | (() => Response)>) {
   const calls: Call[] = [];
   const queue = [...responses];
   const fetchFn = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const url = String(input);
-    if (url === "/api/session") return new Response(null, { status: 200 });
+    if (url === "/api/session") return sessionOk();
     calls.push({
       url,
       method: init.method ?? "GET",
@@ -61,12 +63,14 @@ const REV: NoteRevision = {
 };
 
 describe("transporte", () => {
-  it("abre a sessão uma vez e manda credentials same-origin", async () => {
+  it("confere a sessão (GET /api/session) uma vez só", async () => {
     let sessions = 0;
-    const fetchFn = (async (input: RequestInfo | URL) => {
+    const fetchFn = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
       if (String(input) === "/api/session") {
         sessions++;
-        return new Response(null, { status: 200 });
+        expect(init.method ?? "GET").toBe("GET");
+        expect(init.credentials).toBe("same-origin");
+        return sessionOk();
       }
       return jsonRes([]);
     }) as typeof fetch;
@@ -301,6 +305,38 @@ describe("serialização", () => {
     ]);
   });
 
+  it("POST sem corpo (desarquivar, restaurar) manda {} como JSON", async () => {
+    const r = recorder();
+    const api = createApiV1({ fetch: r.fetch });
+    await api.notes.unarchive("n1", 4);
+    await api.revisions.restore("n1", "n1-r2", 4);
+    for (const c of r.calls) {
+      expect(c.headers.get("Content-Type")).toBe("application/json");
+      expect(c.body).toBe("{}");
+    }
+  });
+
+  it("todo POST leva Content-Type JSON ou é multipart", async () => {
+    const r = recorder();
+    const api = createApiV1({ fetch: r.fetch });
+    await api.notes.create({ library_id: "l", slug: "x", title: "X", frontmatter: {}, body: "", save: { type: "manual" } } as never);
+    await api.notes.unarchive("n1", 1);
+    await api.notes.move("n1", { folder_id: null }, 1);
+    await api.notes.rename("n1", { slug: "y" }, 1);
+    await api.revisions.restore("n1", "r", 1);
+    await api.folders.create({ library_id: "l", name: "f" } as never);
+    await api.libraries.create({ name: "L", slug: "l" } as never);
+    await api.export({});
+    await api.clients.create({ name: "c", scopes: ["ler"] });
+    await api.attachments.upload(new File(["x"], "x.txt"), { library_id: "l" });
+    const posts = r.calls.filter((c) => c.method === "POST");
+    expect(posts).toHaveLength(10);
+    for (const c of posts) {
+      const ok = c.body instanceof FormData || c.headers.get("Content-Type") === "application/json";
+      expect(ok, c.url).toBe(true);
+    }
+  });
+
   it("ConflictError do v1 também sai como ConflictErrorV1", () => {
     expect(v1.ConflictErrorV1).toBe(ConflictError);
   });
@@ -369,33 +405,72 @@ describe("erros tipados", () => {
     expect(err.message).toBe("Slug fora do padrão.");
   });
 
-  it("401 renova a sessão uma vez; se persistir, UnauthorizedError", async () => {
+  it("401 depois do login sinaliza needsLogin e não tenta abrir a sessão de novo", async () => {
     let sessions = 0;
     let calls = 0;
     const fetchFn = (async (input: RequestInfo | URL) => {
       if (String(input) === "/api/session") {
         sessions++;
-        return new Response(null, { status: 200 });
+        return sessionOk();
       }
       calls++;
       return jsonRes({ detail: "Sessão inválida." }, 401);
     }) as typeof fetch;
-    const err = await createApiV1({ fetch: fetchFn }).libraries.list().catch((e) => e);
+    const onNeedsLogin = vi.fn();
+    const api = createApiV1({ fetch: fetchFn, onNeedsLogin });
+    const err = await api.libraries.list().catch((e) => e);
     expect(err).toBeInstanceOf(UnauthorizedError);
     expect(err.status).toBe(401);
-    expect(calls).toBe(2);
+    expect(calls).toBe(1);
+    expect(sessions).toBe(1);
+    expect(onNeedsLogin).toHaveBeenCalledTimes(1);
+    // depois do 401 a sessão é conferida de novo na próxima chamada
+    await api.libraries.list().catch(() => undefined);
     expect(sessions).toBe(2);
   });
 
-  it("401 seguido de sucesso depois de renovar a sessão", async () => {
-    const r = recorder(jsonRes({ detail: "x" }, 401), jsonRes([{ id: "lib" }]));
-    expect(await createApiV1({ fetch: r.fetch }).libraries.list()).toEqual([{ id: "lib" }]);
+  it("sessão não autenticada: sinaliza needsLogin sem chamar a rota", async () => {
+    const urls: string[] = [];
+    const fetchFn = (async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      if (String(input) === "/api/session") return jsonRes({ authenticated: false });
+      return jsonRes([]);
+    }) as typeof fetch;
+    const onNeedsLogin = vi.fn();
+    const err = await createApiV1({ fetch: fetchFn, onNeedsLogin }).libraries.list().catch((e) => e);
+    expect(err).toBeInstanceOf(UnauthorizedError);
+    expect(urls).toEqual(["/api/session"]);
+    expect(onNeedsLogin).toHaveBeenCalledTimes(1);
   });
 
-  it("falha ao abrir a sessão vira UnauthorizedError", async () => {
-    const fetchFn = (async () => new Response(null, { status: 403 })) as typeof fetch;
-    const err = await createApiV1({ fetch: fetchFn }).libraries.list().catch((e) => e);
+  it("sem onNeedsLogin, dispara o evento global biblo:needs-login", async () => {
+    const fetchFn = (async () => jsonRes({ authenticated: false })) as typeof fetch;
+    const listener = vi.fn();
+    window.addEventListener(NEEDS_LOGIN_EVENT, listener);
+    try {
+      await createApiV1({ fetch: fetchFn }).libraries.list().catch(() => undefined);
+    } finally {
+      window.removeEventListener(NEEDS_LOGIN_EVENT, listener);
+    }
+    expect(NEEDS_LOGIN_EVENT).toBe("biblo:needs-login");
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("cliente com token (sessionUrl: null): 401 não sinaliza needsLogin", async () => {
+    const onNeedsLogin = vi.fn();
+    const fetchFn = (async () => jsonRes({ detail: "Token revogado." }, 401)) as typeof fetch;
+    const err = await createApiV1({ fetch: fetchFn, sessionUrl: null, onNeedsLogin }).libraries.list().catch((e) => e);
     expect(err).toBeInstanceOf(UnauthorizedError);
+    expect(onNeedsLogin).not.toHaveBeenCalled();
+  });
+
+  it("falha ao conferir a sessão (API fora) vira ApiV1Error e não pede login", async () => {
+    const onNeedsLogin = vi.fn();
+    const fetchFn = (async () => new Response("bad gateway", { status: 502 })) as typeof fetch;
+    const err = await createApiV1({ fetch: fetchFn, onNeedsLogin }).libraries.list().catch((e) => e);
+    expect(err).toBeInstanceOf(ApiV1Error);
+    expect(err.status).toBe(502);
+    expect(onNeedsLogin).not.toHaveBeenCalled();
   });
 
   it("403 vira ForbiddenError com a mensagem do escopo", async () => {
@@ -423,5 +498,94 @@ describe("erros tipados", () => {
     expect(e500).toBeInstanceOf(ApiV1Error);
     expect(e500.status).toBe(500);
     expect(e500.message).toBe("Erro 500");
+  });
+});
+
+describe("sessão humana (login com o token)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("check: GET /api/session devolve authenticated", async () => {
+    const r = recorder();
+    const fetchFn = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      r.calls.push({ url: String(input), method: init.method ?? "GET", headers: new Headers(init.headers), body: init.body, credentials: init.credentials });
+      return jsonRes({ authenticated: false });
+    }) as typeof fetch;
+    const s = createSessionClient({ fetch: fetchFn });
+    expect(await s.check()).toBe(false);
+    expect(r.calls[0]).toMatchObject({ url: "/api/session", method: "GET", credentials: "same-origin" });
+  });
+
+  it("login: POST JSON {token} na mesma origem; 204 resolve", async () => {
+    const calls: Call[] = [];
+    const fetchFn = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      calls.push({ url: String(input), method: init.method ?? "GET", headers: new Headers(init.headers), body: init.body, credentials: init.credentials });
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+    await createSessionClient({ fetch: fetchFn }).login("segredo-123");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].method).toBe("POST");
+    expect(calls[0].url).toBe("/api/session");
+    expect(calls[0].credentials).toBe("same-origin");
+    expect(calls[0].headers.get("Content-Type")).toBe("application/json");
+    expect(JSON.parse(String(calls[0].body))).toEqual({ token: "segredo-123" });
+  });
+
+  it("login: 401 vira UnauthorizedError com a mensagem do servidor", async () => {
+    const fetchFn = (async () => jsonRes({ detail: "Token de sessão inválido." }, 401)) as typeof fetch;
+    const err = await createSessionClient({ fetch: fetchFn }).login("x").catch((e) => e);
+    expect(err).toBeInstanceOf(UnauthorizedError);
+    expect(err.message).toBe("Token de sessão inválido.");
+  });
+
+  it("login: 429 vira TooManyRequestsError com retryAfter em segundos (número ou data HTTP)", async () => {
+    const secs = (async () => jsonRes({ detail: "Muitas tentativas." }, 429, { "Retry-After": "42" })) as typeof fetch;
+    const e1 = await createSessionClient({ fetch: secs }).login("x").catch((e) => e);
+    expect(e1).toBeInstanceOf(TooManyRequestsError);
+    expect(e1.status).toBe(429);
+    expect(e1.retryAfter).toBe(42);
+    expect(e1.message).toBe("Muitas tentativas.");
+
+    vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 10, 4, 12, 0, 0));
+    const date = (async () =>
+      jsonRes({ detail: "x" }, 429, { "Retry-After": new Date(Date.UTC(2026, 10, 4, 12, 1, 30)).toUTCString() })) as typeof fetch;
+    expect((await createSessionClient({ fetch: date }).login("x").catch((e) => e)).retryAfter).toBe(90);
+
+    const none = (async () => jsonRes({ detail: "x" }, 429)) as typeof fetch;
+    expect((await createSessionClient({ fetch: none }).login("x").catch((e) => e)).retryAfter).toBeNull();
+  });
+
+  it("login: 422 e 403 viram os erros tipados", async () => {
+    const e422 = await createSessionClient({ fetch: (async () => jsonRes({ detail: [{ loc: ["body", "token"], msg: "Field required" }] }, 422)) as typeof fetch })
+      .login("")
+      .catch((e) => e);
+    expect(e422).toBeInstanceOf(ValidationError);
+    const e403 = await createSessionClient({ fetch: (async () => jsonRes({ detail: "Origem não permitida." }, 403)) as typeof fetch })
+      .login("x")
+      .catch((e) => e);
+    expect(e403).toBeInstanceOf(ForbiddenError);
+  });
+
+  it("logout: DELETE /api/session", async () => {
+    const calls: Call[] = [];
+    const fetchFn = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      calls.push({ url: String(input), method: init.method ?? "GET", headers: new Headers(init.headers), body: init.body, credentials: init.credentials });
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+    await createSessionClient({ fetch: fetchFn }).logout();
+    expect(calls.map((c) => [c.method, c.url, c.credentials])).toEqual([["DELETE", "/api/session", "same-origin"]]);
+  });
+
+  it("o cliente v1 expõe a sessão em api.session", async () => {
+    const fetchFn = (async () => jsonRes({ authenticated: true })) as typeof fetch;
+    expect(await createApiV1({ fetch: fetchFn }).session.check()).toBe(true);
+  });
+
+  it("nada é gravado em localStorage/sessionStorage", async () => {
+    localStorage.clear();
+    sessionStorage.clear();
+    const fetchFn = (async () => new Response(null, { status: 204 })) as typeof fetch;
+    await createSessionClient({ fetch: fetchFn }).login("segredo-123");
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
   });
 });

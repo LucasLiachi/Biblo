@@ -1,3 +1,4 @@
+import { signalNeedsLogin } from "./v1/client";
 import type { ChatMessage, Citation, IndexStatus, LibraryEntry, LinksInfo, LocalGraphData, LLMSettings, LLMSettingsInput } from "../types";
 
 export class ApiError extends Error {
@@ -15,23 +16,37 @@ export class ConflictError extends ApiError {
 const BASE = "/api";
 let sessionPromise: Promise<void> | null = null;
 
-/** Abre a sessão local: a API grava um cookie HttpOnly que o JavaScript nunca lê. */
-function ensureSession(force = false): Promise<void> {
-  if (!sessionPromise || force) {
-    sessionPromise = fetch(`${BASE}/session`, { credentials: "same-origin" }).then((res) => {
-      if (!res.ok) throw new ApiError(res.status, "Não foi possível abrir a sessão local.");
+/** Esquece a conferência de sessão (a próxima chamada pergunta de novo ao `GET /api/session`). */
+export function forgetSession(): void {
+  sessionPromise = null;
+}
+
+/**
+ * Confere a sessão local uma vez (`GET /api/session` → `{authenticated}`). O cookie HttpOnly é gravado pelo login
+ * (tela `Login`); sem sessão, avisa "precisa login" e não chama a rota.
+ */
+function ensureSession(): Promise<void> {
+  if (!sessionPromise) {
+    sessionPromise = fetch(`${BASE}/session`, { credentials: "same-origin" }).then(async (res) => {
+      if (!res.ok) throw new ApiError(res.status, "Não foi possível conferir a sessão local.");
+      const { authenticated } = (await res.json()) as { authenticated?: boolean };
+      if (!authenticated) {
+        signalNeedsLogin();
+        throw new ApiError(401, "Faça login para continuar.");
+      }
     });
     sessionPromise.catch(() => (sessionPromise = null));
   }
   return sessionPromise;
 }
 
-async function request(path: string, init: RequestInit = {}, retry = true): Promise<Response> {
+async function request(path: string, init: RequestInit = {}): Promise<Response> {
   await ensureSession();
   const res = await fetch(`${BASE}${path}`, { credentials: "same-origin", ...init });
-  if (res.status === 401 && retry) {
-    await ensureSession(true);
-    return request(path, init, false);
+  if (res.status === 401) {
+    // Expirou (7 dias) ou saiu: o cookie não se renova sozinho, então volta para a tela de login.
+    sessionPromise = null;
+    signalNeedsLogin();
   }
   if (!res.ok) {
     let detail: unknown = res.statusText;

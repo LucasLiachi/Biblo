@@ -1,7 +1,7 @@
-import { FilePlus2, LibraryBig, Workflow } from "lucide-react";
+import { FilePlus2, LibraryBig, LogOut, Workflow } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { ApiError, ConflictError, api } from "./api/client";
+import { ApiError, ConflictError, api, forgetSession } from "./api/client";
 import { AppHeader } from "./components/AppHeader";
 import { BrandMark } from "./components/BrandMark";
 import { ChatPanel } from "./components/ChatPanel";
@@ -12,7 +12,9 @@ import { DocumentTabs } from "./components/DocumentTabs";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { MarkdownEditor } from "./components/MarkdownEditor";
 import { LibraryTree, type LibraryActions } from "./components/LibraryTree";
+import { Login } from "./components/Login";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
+import { useSession } from "./hooks/useSession";
 import {
   baseName,
   insideLibrary,
@@ -47,7 +49,54 @@ const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringif
 
 const errorMessage = (err: unknown) => (err instanceof Error ? err.message : "Erro inesperado.");
 
+/**
+ * Guarda de sessão: sem sessão mostra só o `Login` (o estúdio nem monta, então não chama a API). Se a sessão cair
+ * depois (401 em qualquer cliente), o `Login` aparece por cima e o estúdio continua montado, sem perder o que está
+ * aberto. Sair grava o que estiver pendente, chama `DELETE /api/session` e desmonta o estúdio.
+ */
 export function App() {
+  const session = useSession();
+  const [studioMounted, setStudioMounted] = useState(false);
+
+  useEffect(() => {
+    if (session.status === "authenticated") setStudioMounted(true);
+    else if (session.needsLogin && session.reason !== "expired") setStudioMounted(false);
+  }, [session.status, session.needsLogin, session.reason]);
+
+  const { logout } = session;
+  const handleLogout = useCallback(async () => {
+    forgetSession();
+    await logout();
+  }, [logout]);
+
+  if (session.status === "checking") {
+    return (
+      <div className="workspace-empty" role="status">
+        Conferindo a sessão…
+      </div>
+    );
+  }
+  if (session.status === "error") {
+    return (
+      <div className="workspace-empty">
+        <p role="alert">Não foi possível falar com a API do Biblo.</p>
+        <button type="button" className="btn btn-primary" onClick={session.retry}>
+          Tentar de novo
+        </button>
+      </div>
+    );
+  }
+
+  const showStudio = session.status === "authenticated" || (studioMounted && session.reason === "expired");
+  return (
+    <>
+      {showStudio && <Studio onLogout={handleLogout} />}
+      {session.needsLogin && <Login login={session.login} reason={showStudio ? "expired" : session.reason} />}
+    </>
+  );
+}
+
+function Studio({ onLogout }: { onLogout: () => Promise<void> }) {
   const [theme, setTheme] = useState(readTheme);
   const [libraryOpen, setLibraryOpen] = useState(true);
   const [chatOpen, setChatOpen] = useState(true);
@@ -425,6 +474,15 @@ export function App() {
   });
 
   const activeDoc = docs.find((d) => d.path === activePath) ?? null;
+  // Sair: grava o que estiver pendente antes de fechar a sessão (o texto não se perde em silêncio).
+  const logout = () => {
+    void flushAll().finally(() => void onLogout());
+  };
+  const logoutButton = (
+    <button type="button" className="btn btn-ghost" onClick={logout} title="Encerrar a sessão neste navegador">
+      <LogOut size={14} aria-hidden="true" /> Sair
+    </button>
+  );
   const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
 
   return (
@@ -448,6 +506,7 @@ export function App() {
             <ErrorBoundary area="Bibliotecas">
               <LibraryTree entries={entries} activePath={activePath ?? undefined} error={treeError} actions={libraryActions} />
             </ErrorBoundary>
+            <div style={{ padding: "var(--space-2)", borderTop: "1px solid var(--border)" }}>{logoutButton}</div>
           </div>
         )}
 
@@ -478,6 +537,7 @@ export function App() {
                       <button type="button" className="btn btn-ghost" onClick={() => setPaletteOpen(true)}>
                         Buscar <span className="kbd">Ctrl K</span>
                       </button>
+                      {!libraryOpen && logoutButton}
                     </div>
                   </>
                 ) : (
@@ -490,6 +550,7 @@ export function App() {
                       <button type="button" className="btn btn-primary" onClick={newLibrary}>
                         <LibraryBig size={14} /> Nova biblioteca
                       </button>
+                      {!libraryOpen && logoutButton}
                     </div>
                   </>
                 )}
