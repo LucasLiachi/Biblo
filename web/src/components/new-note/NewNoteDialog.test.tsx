@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, act } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createApiV1, createMockApi, FIXTURE_IDS } from "../../api/v1";
@@ -118,7 +118,17 @@ describe("NewNoteDialog (ED-T06 — CA12)", () => {
   });
 
   const folderSelect = () => screen.getByLabelText(/pasta de destino/i) as HTMLSelectElement;
-  const waitLoaded = () => waitFor(() => expect(folderSelect().value).not.toBe(""));
+  const waitLoaded = async () => {
+    await waitFor(() => {
+      expect(folderSelect().value).not.toBe("");
+      // o botão só habilita depois de pastas e biblioteca carregarem (loaded)
+      expect((screen.getByRole("button", { name: /criar nota/i }) as HTMLButtonElement).disabled).toBe(false);
+    });
+    // o efeito que define folderId roda depois do commit de `loaded`: deixa assentar
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  };
 
   it("biblioteca com CONTRATO: só oferece pastas knowledge/ÁREA/SUBÁREA da área escolhida e acompanha a troca (K3)", async () => {
     const mock = createMockApi();

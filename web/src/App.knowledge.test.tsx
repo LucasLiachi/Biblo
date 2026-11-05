@@ -197,7 +197,7 @@ describe("App: menu do conhecimento e paleta", () => {
 
     key({ key: "p", code: "KeyP", ctrlKey: true });
     const palette2 = await screen.findByRole("dialog", { name: "Busca e comandos" });
-    fireEvent.click(within(palette2).getByText("Alternar divisão lado a lado"));
+    fireEvent.click(await within(palette2).findByText("Alternar divisão lado a lado"));
     await waitFor(() => expect(screen.getByRole("button", { name: /Edição \+ Preview/ }).className).toContain("active"));
     expect(localStorage.getItem(SPLIT_MODE_KEY)).toBe("editor-preview");
   });

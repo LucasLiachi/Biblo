@@ -15,5 +15,8 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],
+    // Testes de componente pesados estouram os 5 s padrão quando a suíte roda em paralelo.
+    testTimeout: 20000,
+    setupFiles: ["src/test/setup.ts"],
   },
 });
