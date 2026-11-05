@@ -9,7 +9,10 @@
  * - Trocar de nota ou desmontar **grava o rascunho pendente** na nota anterior (revisão `autosave`), com a
  *   revisão mais recente que a fila conhece. Decisão do planner (revisão do ED-T02): esse flush, e o `flush()`
  *   público, gravam **mesmo com o autosave desligado**, porque perder o rascunho é pior que uma revisão a mais.
- *   Um 409 (ou erro) nesse flush não é engolido: vai para `pendingConflicts`, para a interface mostrar.
+ *   Um 409 (ou erro) nesse flush não é engolido: vai para `pendingConflicts`, para a interface mostrar. Esses
+ *   registros ficam num store do módulo (não no estado do componente): sobrevivem à desmontagem e a próxima
+ *   montagem os lê.
+ * - Um 409 que chega atrasado (depois do prazo) contra uma gravação nossa já coberta por outra é ignorado.
  * - `beforeunload` avisa enquanto houver rascunho não gravado ou gravação em andamento.
  *
  * As operações são serializadas (uma de cada vez): a seguinte usa a revisão devolvida pela anterior.
@@ -17,7 +20,7 @@
  * O editor lê `body` e chama `setBody`; quando o conteúdo é trocado por fora (descartar, recarregar),
  * `contentVersion` incrementa para o editor recarregar o documento.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { ConflictErrorV1, lastNonAutosave, type ApiV1, type Id, type Note, type NotePatch, type NoteRevision, type SaveOption } from "../api/v1";
 
@@ -118,6 +121,34 @@ function messageOf(e: unknown): string {
   return e instanceof Error && e.message ? e.message : "Não foi possível salvar.";
 }
 
+// --- Rascunhos não gravados: store do módulo (sobrevive à desmontagem do componente) ---------------------
+let pendingStore: PendingConflict[] = [];
+const pendingListeners = new Set<() => void>();
+const emitPending = () => pendingListeners.forEach((l) => l());
+
+function recordPendingConflict(c: PendingConflict) {
+  pendingStore = [...pendingStore.filter((x) => x.note_id !== c.note_id), c];
+  emitPending();
+}
+
+function removePendingConflict(noteId: Id) {
+  if (!pendingStore.some((x) => x.note_id === noteId)) return;
+  pendingStore = pendingStore.filter((x) => x.note_id !== noteId);
+  emitPending();
+}
+
+/** Esvazia a lista de rascunhos não gravados (testes; ou ao sair da sessão). */
+export function clearPendingConflicts() {
+  pendingStore = [];
+  emitPending();
+}
+
+const subscribePending = (listener: () => void) => {
+  pendingListeners.add(listener);
+  return () => pendingListeners.delete(listener);
+};
+const readPending = () => pendingStore;
+
 export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResult {
   const { api, delayMs = AUTOSAVE_DELAY_MS, timeoutMs = SAVE_TIMEOUT_MS } = options;
   const storage = options.storage === undefined ? defaultStorage() : options.storage;
@@ -129,7 +160,7 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
   const [conflict, setConflict] = useState<SaveConflict | null>(null);
   const [contentVersion, setContentVersion] = useState(0);
   const [autosave, setAutosaveState] = useState(() => readAutosavePreference(storage));
-  const [pendingConflicts, setPendingConflicts] = useState<PendingConflict[]>([]);
+  const pendingConflicts = useSyncExternalStore(subscribePending, readPending, readPending);
 
   // Refs: os callbacks (timer, fila de gravações) leem sempre o valor mais recente.
   const noteRef = useRef<Note | null>(null);
@@ -175,13 +206,10 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
     savedSeq.current.set(n.id, Math.max(savedSeq.current.get(n.id) ?? -1, seq));
   };
 
-  const addPendingConflict = (c: PendingConflict) =>
-    setPendingConflicts((list) => [...list.filter((x) => x.note_id !== c.note_id), c]);
-
-  const dismissPendingConflict = useCallback(
-    (id: Id) => setPendingConflicts((list) => list.filter((x) => x.note_id !== id)),
-    [],
-  );
+  const addPendingConflict = recordPendingConflict;
+  const dismissPendingConflict = useCallback((id: Id) => removePendingConflict(id), []);
+  /** A gravação `seq` desta nota já foi coberta por outra que deu certo (um 409 atrasado dela é contra nós mesmos). */
+  const covered = (id: Id, seq: number) => (savedSeq.current.get(id) ?? -1) >= seq;
 
   /** Erro de prazo na nota da geração `gen` (se ainda for a atual). */
   const timeoutFor = (gen: number) => () => {
@@ -253,6 +281,7 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
       return { outcome: "salvo", note: updated };
     } catch (e) {
       if (gen !== generation.current) return { outcome: "ignorado" };
+      if (e instanceof ConflictErrorV1 && covered(n.id, seq)) return { outcome: "ignorado" };
       if (e instanceof ConflictErrorV1) {
         clearTimer();
         openConflict({ current: e.current, attempted: save });
@@ -284,14 +313,16 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
       addPendingConflict({ note_id: n.id, title: n.title, kind, patch, current, message });
     void enqueue(
       async (): Promise<SaveOutcome> => {
-        if ((savedSeq.current.get(n.id) ?? -1) >= seq) return { outcome: "ignorado" }; // a gravação em andamento já cobriu
+        if (covered(n.id, seq)) return { outcome: "ignorado" }; // a gravação em andamento já cobriu
         const revision = Math.max(latestRev.current.get(n.id) ?? 0, n.current_revision);
         try {
           const updated = await apiRef.current.notes.update(n.id, patch, revision, { type: "autosave" });
           recordSaved(updated, seq);
+          removePendingConflict(n.id); // um registro de prazo estourado deste flush deixa de valer
           onSavedRef.current?.(updated);
           return { outcome: "salvo", note: updated };
         } catch (e) {
+          if (e instanceof ConflictErrorV1 && covered(n.id, seq)) return { outcome: "ignorado" };
           if (e instanceof ConflictErrorV1) {
             record("conflito", e.current, e.message || null);
             return { outcome: "conflito" };

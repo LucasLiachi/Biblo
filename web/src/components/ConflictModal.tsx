@@ -58,7 +58,8 @@ const formatDate = (iso: string) => {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("pt-BR");
 };
 
-function DiffView({ lines }: { lines: DiffLine[] }) {
+/** Diff em `<figure>` com legenda visível (− só no servidor, + só na sua). Reusado pela lista de rascunhos da SaveBar. */
+export function DiffView({ lines }: { lines: DiffLine[] }) {
   if (!lines.some((l) => l.op !== "equal")) return <p>O texto é igual; mudaram só outros campos da nota.</p>;
   return (
     <figure className="conflict-diff" style={{ margin: 0 }}>
@@ -91,6 +92,11 @@ function DiffView({ lines }: { lines: DiffLine[] }) {
  * Mostra a revisão atual e o diff para a sua versão; nada é sobrescrito sem escolha explícita.
  * O primeiro botão (foco inicial) é o que não perde nada.
  */
+/** Diff entre o corpo no servidor e o seu. */
+export function NoteDiff({ server, mine }: { server: string; mine: string }) {
+  return <DiffView lines={diffLines(server, mine)} />;
+}
+
 export function NoteConflictModal({ mine, current, mode = "salvar", onReload, onOverwrite, onDiscardAgain, onClose }: NoteConflictModalProps) {
   const discarding = mode === "descartar";
   return (

@@ -6,8 +6,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 
 import { useSaveShortcut } from "../hooks/useSaveShortcut";
-import type { UseSaveResult } from "../hooks/useSave";
-import { NoteConflictModal } from "./ConflictModal";
+import type { PendingConflict, UseSaveResult } from "../hooks/useSave";
+import { NoteConflictModal, NoteDiff } from "./ConflictModal";
 import { ConfirmDialog, DialogFrame } from "./Dialog";
 import { SaveStatusIndicator } from "./SyncIndicator";
 
@@ -87,6 +87,53 @@ function SaveVersionDialog({ save, onClose }: { save: UseSaveResult; onClose: ()
   );
 }
 
+function PendingDraft({ item, onDismiss }: { item: PendingConflict; onDismiss: () => void }) {
+  const [open, setOpen] = useState(false);
+  const name = item.title || item.note_id;
+  const mine = item.patch.body;
+  return (
+    <li>
+      <strong>{name}</strong>{" "}
+      <span>
+        {item.kind === "conflito" ? "mudou no servidor; o rascunho não foi gravado" : `não foi gravado (${item.message ?? "erro"})`}
+      </span>{" "}
+      <button type="button" className="btn btn-secondary" aria-expanded={open} aria-label={`Ver diferença: ${name}`} onClick={() => setOpen(!open)}>
+        Ver diferença
+      </button>{" "}
+      <button type="button" className="btn btn-secondary" aria-label={`Dispensar: ${name}`} onClick={onDismiss}>
+        Dispensar
+      </button>
+      {open &&
+        (item.current && mine !== undefined ? (
+          <NoteDiff server={item.current.body} mine={mine} />
+        ) : (
+          <figure style={{ margin: 0 }}>
+            <figcaption>Seu rascunho (sem a versão do servidor para comparar)</figcaption>
+            <pre>{mine ?? JSON.stringify(item.patch, null, 2)}</pre>
+          </figure>
+        ))}
+    </li>
+  );
+}
+
+/** Rascunhos de notas que saíram da tela sem gravar (409 ou erro no flush da troca/desmontagem). */
+function PendingDrafts({ save }: { save: UseSaveResult }) {
+  return (
+    <div aria-live="polite">
+      {save.pendingConflicts.length > 0 && (
+        <section role="region" aria-label="Rascunhos não gravados" className="save-bar-pending">
+          <h3>Rascunhos não gravados</h3>
+          <ul>
+            {save.pendingConflicts.map((item) => (
+              <PendingDraft key={item.note_id} item={item} onDismiss={() => save.dismissPendingConflict(item.note_id)} />
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}
+
 export function SaveBar({ save, shortcut = true }: SaveBarProps) {
   const [versionOpen, setVersionOpen] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -146,6 +193,8 @@ export function SaveBar({ save, shortcut = true }: SaveBarProps) {
           {save.error}
         </span>
       )}
+
+      <PendingDrafts save={save} />
 
       {versionOpen && <SaveVersionDialog save={save} onClose={() => setVersionOpen(false)} />}
       {confirmDiscard && (

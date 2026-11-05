@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createApiV1, createMockApi, FIXTURE_IDS, type ApiV1, type MockApi } from "../api/v1";
-import { AUTOSAVE_DELAY_MS, AUTOSAVE_STORAGE_KEY, useSave } from "../hooks/useSave";
+import { AUTOSAVE_DELAY_MS, AUTOSAVE_STORAGE_KEY, clearPendingConflicts, useSave } from "../hooks/useSave";
 import { act, cleanup, click, getByRole, keydown, queryByRole, render, type } from "../hooks/useSave.testkit";
 import { SaveBar } from "./SaveBar";
 
@@ -10,8 +10,8 @@ let mock: MockApi;
 let api: ApiV1;
 let setBody: (body: string) => void = () => {};
 
-function Harness({ shortcut }: { shortcut?: boolean }) {
-  const save = useSave(ID, { api });
+function Harness({ shortcut, id = ID }: { shortcut?: boolean; id?: string }) {
+  const save = useSave(id, { api });
   setBody = save.setBody;
   return <SaveBar save={save} shortcut={shortcut} />;
 }
@@ -38,6 +38,7 @@ async function mount(shortcut?: boolean) {
 beforeEach(() => {
   vi.useFakeTimers();
   localStorage.clear();
+  clearPendingConflicts();
   mock = createMockApi();
   api = createApiV1({ fetch: mock.fetch, sessionUrl: null });
 });
@@ -217,5 +218,32 @@ describe("SaveBar: 409 abre o ConflictModal (CA3)", () => {
     expect(queryByRole("dialog", "Conflito de versões")).toBeNull();
     expect(statusText()).toContain("Salvo");
     expect(mock.db.notes.find((n) => n.id === ID)!.body).toBe("do servidor");
+  });
+});
+
+describe("SaveBar: rascunhos não gravados (pendingConflicts)", () => {
+  it("lista o rascunho que deu 409 ao trocar de nota, mostra a diferença e dispensa", async () => {
+    const view = render(<Harness />);
+    await flush();
+    expect(queryByRole("region", "Rascunhos não gravados")).toBeNull();
+    const old = mock.db.notes.find((n) => n.id === ID)!;
+    await act(async () => {
+      await api.notes.update(ID, { body: "do servidor" }, old.current_revision, { type: "manual" });
+    });
+    act(() => setBody("meu rascunho"));
+    view.rerender(<Harness id={FIXTURE_IDS.attention} />);
+    await flush();
+
+    const region = getByRole("region", "Rascunhos não gravados");
+    expect(region.closest("[aria-live]")?.getAttribute("aria-live")).toBe("polite");
+    expect(region.textContent).toContain(old.title);
+    expect(region.querySelector("figure")).toBeNull();
+    click(getByRole("button", /^Ver diferença/, region));
+    const figure = region.querySelector("figure")!;
+    expect(figure.querySelector("figcaption")?.textContent).toMatch(/Diferenças/);
+    expect([...figure.querySelectorAll("ins")].map((x) => x.textContent)).toContain("meu rascunho");
+    expect([...figure.querySelectorAll("del")].map((x) => x.textContent)).toContain("do servidor");
+    click(getByRole("button", /^Dispensar/, region));
+    expect(queryByRole("region", "Rascunhos não gravados")).toBeNull();
   });
 });

@@ -2,7 +2,7 @@ import { act, cleanup, renderHook } from "./useSave.testkit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createApiV1, createMockApi, FIXTURE_IDS, type MockApi } from "../api/v1";
-import { AUTOSAVE_DELAY_MS, AUTOSAVE_STORAGE_KEY, SAVE_TIMEOUT_MS, useSave, type UseSaveResult } from "./useSave";
+import { AUTOSAVE_DELAY_MS, AUTOSAVE_STORAGE_KEY, clearPendingConflicts, SAVE_TIMEOUT_MS, useSave, type UseSaveResult } from "./useSave";
 
 const ID = FIXTURE_IDS.transformers; // 6 revisões: a última é autosave, a última não-autosave é a v5 (restauracao)
 
@@ -39,6 +39,7 @@ async function setup(opts: { fetch?: typeof fetch } = {}) {
 beforeEach(() => {
   vi.useFakeTimers();
   localStorage.clear();
+  clearPendingConflicts();
   mock = createMockApi();
 });
 
@@ -508,6 +509,52 @@ describe("useSave: falhas na resolução e fila travada (revisão do ED-T02)", (
     await act(async () => {
       expect(await current().save()).toMatchObject({ outcome: "salvo" });
     });
+    expect(current().status).toBe("salvo");
+  });
+});
+
+describe("useSave: 3ª rodada da revisão do ED-T02", () => {
+  it("409 no flush da desmontagem sobrevive e aparece na próxima montagem", async () => {
+    const first = await setup();
+    const rev = first.current().note!.current_revision;
+    await first.api.notes.update(ID, { body: "outra aba" }, rev, { type: "manual" });
+    act(() => first.current().setBody("rascunho da desmontagem"));
+    first.hook.unmount();
+    await flush();
+    const again = await setup();
+    expect(again.current().pendingConflicts).toHaveLength(1);
+    expect(again.current().pendingConflicts[0]).toMatchObject({
+      note_id: ID,
+      kind: "conflito",
+      patch: { body: "rascunho da desmontagem" },
+      current: { number: rev + 1 },
+    });
+    act(() => again.current().dismissPendingConflict(ID));
+    expect(again.current().pendingConflicts).toEqual([]);
+  });
+
+  it("409 atrasado contra a nossa própria gravação (depois do prazo) não abre conflito falso", async () => {
+    let releaseFirst: () => void = () => {};
+    let count = 0;
+    const lagging: typeof fetch = async (input, init) => {
+      if (init?.method === "PATCH" && count++ === 0) await new Promise<void>((r) => (releaseFirst = r));
+      return mock.fetch(input, init);
+    };
+    const { current } = await setup({ fetch: lagging });
+    act(() => current().setBody("mesmo texto"));
+    let first: Promise<unknown> = Promise.resolve();
+    act(() => {
+      first = current().save();
+    });
+    await advance(SAVE_TIMEOUT_MS);
+    await expect(first).resolves.toMatchObject({ outcome: "erro" });
+    await act(async () => {
+      expect(await current().save()).toMatchObject({ outcome: "salvo" });
+    });
+    releaseFirst(); // chega ao servidor com a If-Match velha → 409 contra a nossa própria gravação
+    await flush();
+    expect(patches().length).toBe(2);
+    expect(current().conflict).toBeNull();
     expect(current().status).toBe("salvo");
   });
 });
