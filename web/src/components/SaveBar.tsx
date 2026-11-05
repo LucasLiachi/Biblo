@@ -15,6 +15,13 @@ interface SaveBarProps {
   save: UseSaveResult;
   /** Escuta Ctrl+S na janela (padrão). Desligue se o atalho global (`useKeyboardShortcuts.onSave`) já chama `save.save`. */
   shortcut?: boolean;
+  /**
+   * Mostra a lista de rascunhos não gravados (padrão). Com duas `SaveBar` (divisão de duas notas) a lista é
+   * global, então só uma delas deve mostrá-la.
+   */
+  showPending?: boolean;
+  /** "Recuperar rascunho": padrão é `save.change(item.patch)` (o pai pode reagir, ex.: recarregar o editor). */
+  onRecoverDraft?: (item: PendingConflict) => void;
 }
 
 function SaveVersionDialog({ save, onClose }: { save: UseSaveResult; onClose: () => void }) {
@@ -87,7 +94,7 @@ function SaveVersionDialog({ save, onClose }: { save: UseSaveResult; onClose: ()
   );
 }
 
-function PendingDraft({ item, onDismiss }: { item: PendingConflict; onDismiss: () => void }) {
+function PendingDraft({ item, onDismiss, onRecover }: { item: PendingConflict; onDismiss: () => void; onRecover?: () => void }) {
   const [open, setOpen] = useState(false);
   const diffId = useId();
   const name = item.title || item.note_id;
@@ -108,6 +115,11 @@ function PendingDraft({ item, onDismiss }: { item: PendingConflict; onDismiss: (
       >
         Ver diferença
       </button>{" "}
+      {onRecover && (
+        <button type="button" className="btn btn-primary" aria-label={`Recuperar rascunho: ${name}`} onClick={onRecover}>
+          Recuperar rascunho
+        </button>
+      )}{" "}
       <button type="button" className="btn btn-secondary" aria-label={`Dispensar: ${name}`} onClick={onDismiss}>
         Dispensar
       </button>
@@ -130,7 +142,7 @@ function PendingDraft({ item, onDismiss }: { item: PendingConflict; onDismiss: (
  * Rascunhos de notas que saíram da tela sem gravar (409 ou erro no flush da troca/desmontagem).
  * A região viva só anuncia o resumo; a lista e o diff ficam fora dela.
  */
-function PendingDrafts({ save }: { save: UseSaveResult }) {
+function PendingDrafts({ save, onRecoverDraft }: { save: UseSaveResult; onRecoverDraft?: (item: PendingConflict) => void }) {
   const headingId = useId();
   const count = save.pendingConflicts.length;
   return (
@@ -143,7 +155,21 @@ function PendingDrafts({ save }: { save: UseSaveResult }) {
           <h3 id={headingId}>Rascunhos não gravados</h3>
           <ul>
             {save.pendingConflicts.map((item) => (
-              <PendingDraft key={item.note_id} item={item} onDismiss={() => save.dismissPendingConflict(item.note_id)} />
+              <PendingDraft
+                key={item.note_id}
+                item={item}
+                onDismiss={() => save.dismissPendingConflict(item.note_id)}
+                // só a nota aberta, fora de conflito, pode receber o rascunho de volta
+                onRecover={
+                  save.note?.id === item.note_id && save.status !== "conflito"
+                    ? () => {
+                        if (onRecoverDraft) onRecoverDraft(item);
+                        else save.change(item.patch);
+                        save.dismissPendingConflict(item.note_id);
+                      }
+                    : undefined
+                }
+              />
             ))}
           </ul>
         </section>
@@ -152,7 +178,7 @@ function PendingDrafts({ save }: { save: UseSaveResult }) {
   );
 }
 
-export function SaveBar({ save, shortcut = true }: SaveBarProps) {
+export function SaveBar({ save, shortcut = true, showPending = true, onRecoverDraft }: SaveBarProps) {
   const [versionOpen, setVersionOpen] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [conflictOpen, setConflictOpen] = useState(false);
@@ -240,7 +266,7 @@ export function SaveBar({ save, shortcut = true }: SaveBarProps) {
         />
       )}
     </div>
-    <PendingDrafts save={save} />
+    {showPending && <PendingDrafts save={save} onRecoverDraft={onRecoverDraft} />}
     </>
   );
 }

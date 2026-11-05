@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createApiV1, createMockApi, FIXTURE_IDS, type ApiV1, type MockApi } from "../api/v1";
-import { AUTOSAVE_DELAY_MS, AUTOSAVE_STORAGE_KEY, clearPendingConflicts, useSave } from "../hooks/useSave";
+import { AUTOSAVE_DELAY_MS, AUTOSAVE_STORAGE_KEY, clearPendingConflicts, useSave, type UseSaveResult } from "../hooks/useSave";
 import { act, cleanup, click, getByRole, keydown, queryByRole, render, type } from "../hooks/useSave.testkit";
 import { SaveBar } from "./SaveBar";
 
@@ -10,10 +10,13 @@ let mock: MockApi;
 let api: ApiV1;
 let setBody: (body: string) => void = () => {};
 
-function Harness({ shortcut, id = ID }: { shortcut?: boolean; id?: string }) {
+let lastSave: UseSaveResult | null = null;
+
+function Harness({ shortcut, id = ID, showPending }: { shortcut?: boolean; id?: string; showPending?: boolean }) {
   const save = useSave(id, { api });
   setBody = save.setBody;
-  return <SaveBar save={save} shortcut={shortcut} />;
+  lastSave = save;
+  return <SaveBar save={save} shortcut={shortcut} showPending={showPending} />;
 }
 
 async function flush(ms = 0) {
@@ -253,6 +256,46 @@ describe("SaveBar: rascunhos não gravados (pendingConflicts)", () => {
     expect([...figure.querySelectorAll("ins")].map((x) => x.textContent)).toContain("meu rascunho");
     expect([...figure.querySelectorAll("del")].map((x) => x.textContent)).toContain("do servidor");
     click(getByRole("button", /^Dispensar/, region));
+    expect(queryByRole("region", "Rascunhos não gravados")).toBeNull();
+  });
+});
+
+describe("SaveBar: recuperar rascunho (ED-T11)", () => {
+  async function leaveWithConflictingDraft() {
+    const view = render(<Harness />);
+    await flush();
+    const old = mock.db.notes.find((n) => n.id === ID)!;
+    await act(async () => {
+      await api.notes.update(ID, { body: "do servidor" }, old.current_revision, { type: "manual" });
+    });
+    act(() => setBody("meu rascunho"));
+    view.rerender(<Harness id={FIXTURE_IDS.attention} />);
+    await flush();
+    return view;
+  }
+
+  it("não oferece Recuperar enquanto a nota do rascunho não está aberta", async () => {
+    await leaveWithConflictingDraft();
+    const region = getByRole("region", "Rascunhos não gravados");
+    expect(queryByRole("button", /^Recuperar rascunho/, region)).toBeNull();
+  });
+
+  it("ao reabrir a nota, Recuperar rascunho devolve o texto ao editor (alterado) e dispensa o registro", async () => {
+    const view = await leaveWithConflictingDraft();
+    view.rerender(<Harness id={ID} />);
+    await flush();
+    const region = getByRole("region", "Rascunhos não gravados");
+    click(getByRole("button", /^Recuperar rascunho/, region));
+    await flush();
+    expect(lastSave!.body).toBe("meu rascunho");
+    expect(lastSave!.dirty).toBe(true);
+    expect(queryByRole("region", "Rascunhos não gravados")).toBeNull();
+  });
+
+  it("showPending={false} esconde a lista (a segunda SaveBar da divisão)", async () => {
+    const view = await leaveWithConflictingDraft();
+    view.rerender(<Harness id={FIXTURE_IDS.attention} showPending={false} />);
+    await flush();
     expect(queryByRole("region", "Rascunhos não gravados")).toBeNull();
   });
 });

@@ -2,6 +2,8 @@ import { FilePlus2, LibraryBig, LogOut, Workflow } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ApiError, ConflictError, api, forgetSession } from "./api/client";
+import type { Note, NoteSummary } from "./api/v1";
+import { apiV1 } from "./api/v1/instance";
 import { AppHeader } from "./components/AppHeader";
 import { BrandMark } from "./components/BrandMark";
 import { ChatPanel } from "./components/ChatPanel";
@@ -11,9 +13,15 @@ import { ConfirmDialog, PromptDialog, type ConfirmRequest, type PromptRequest } 
 import { DocumentTabs } from "./components/DocumentTabs";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { MarkdownEditor } from "./components/MarkdownEditor";
+import { KnowledgeTools, NOTE_TOOLS, type KnowledgeTool } from "./components/KnowledgeTools";
 import { LibraryTree, type LibraryActions } from "./components/LibraryTree";
+import { NoteWorkspace, readSplitMode, writeSplitMode } from "./components/NoteWorkspace";
+import type { SplitMode } from "./components/SplitView";
 import { Login } from "./components/Login";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
+import { clearPendingConflicts, type UseSaveResult } from "./hooks/useSave";
+import { createReloadGate } from "./lib/reloadGate";
+import { findNoteByPath, pathOfNote } from "./lib/notePaths";
 import { useSession } from "./hooks/useSession";
 import {
   baseName,
@@ -27,7 +35,7 @@ import {
   validateName,
   withExtension,
 } from "./lib/paths";
-import type { Conflict, DocumentKind, IndexStatus, OpenDocument, LibraryEntry } from "./types";
+import type { Conflict, DocumentKind, IndexStatus, OpenDocument, LibraryEntry, SaveState } from "./types";
 
 // Excalidraw é grande: só carrega quando um diagrama é aberto.
 const DiagramCanvas = lazy(() => import("./components/DiagramCanvas"));
@@ -68,7 +76,16 @@ export function App() {
   const handleLogout = useCallback(async () => {
     await logout(); // rejeita se o DELETE falhar: o estúdio mostra o aviso
     forgetSession();
+    apiV1.reset(); // o cliente v1 também esquece a sessão conferida
+    clearPendingConflicts();
   }, [logout]);
+
+  // Os rascunhos não gravados (store do módulo, com corpos de nota) não podem aparecer para quem entrar depois na
+  // mesma aba: limpam ao sair (e a geração da sessão sobe, então flushes tardios do estúdio desmontado são
+  // ignorados). Na expiração (401) eles ficam: o rascunho é do mesmo usuário, que vai entrar de novo.
+  useEffect(() => {
+    if (session.needsLogin && session.reason === "logout") clearPendingConflicts();
+  }, [session.needsLogin, session.reason]);
 
   if (session.status === "checking") {
     return (
@@ -116,9 +133,24 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const [jump, setJump] = useState<{ line: number; nonce: number } | null>(null);
 
+  // ---------- Conhecimento (API v1) ----------
+  /** Caminho → id da nota do banco (`undefined`: resolvendo; `null`: sem nota, edita como arquivo). */
+  const [noteIds, setNoteIds] = useState<Record<string, string | null>>({});
+  const noteHints = useRef(new Map<string, string>());
+  const [activeNote, setActiveNote] = useState<Note | null>(null);
+  const [noteState, setNoteState] = useState<SaveState | null>(null);
+  const [tool, setTool] = useState<KnowledgeTool | null>(null);
+  const [splitMode, setSplitMode] = useState<SplitMode>(readSplitMode);
+  const [secondNoteId, setSecondNoteId] = useState<string | null>(null);
+  const [fallbackLibraryId, setFallbackLibraryId] = useState<string | null>(null);
+  const activeSaveRef = useRef<UseSaveResult | null>(null);
+  const reloadGate = useRef(createReloadGate()).current;
+
   // Estado mais recente para timers e callbacks assíncronos (evita gravar no arquivo errado).
   const docsRef = useRef(docs);
   docsRef.current = docs;
+  const noteIdsRef = useRef(noteIds);
+  noteIdsRef.current = noteIds;
   const timers = useRef(new Map<string, number>());
   const saving = useRef(new Map<string, Promise<void>>());
 
@@ -216,10 +248,19 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
 
   // ---------- Abertura ----------
   const openPath = useCallback(
-    async (path: string, line?: number) => {
+    async (path: string, line?: number, noteId?: string) => {
       const kind = kindOf(path);
       if (!kind) return;
-      if (!docsRef.current.some((d) => d.path === path)) {
+      await reloadGate.settled(); // uma recarga da nota atual em andamento termina antes da troca
+      if (noteId) {
+        noteHints.current.set(path, noteId);
+        setNoteIds((prev) => (prev[path] === noteId ? prev : { ...prev, [path]: noteId }));
+      }
+      if (noteId && !docsRef.current.some((d) => d.path === path)) {
+        // Nota do banco aberta pelo id: o conteúdo vem do `useSave`, não do disco.
+        const doc: OpenDocument = { path, name: baseName(path), kind, content: "", savedContent: "", etag: "", state: "saved", revision: 0 };
+        setDocs((prev) => (prev.some((d) => d.path === path) ? prev : [...prev, doc]));
+      } else if (!docsRef.current.some((d) => d.path === path)) {
         try {
           const { content, etag } = await api.readFile(path);
           const doc: OpenDocument = { path, name: baseName(path), kind, content, savedContent: content, etag, state: "saved", revision: 0 };
@@ -232,12 +273,134 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
       setActivePath(path);
       if (line && kind === "markdown") setJump({ line, nonce: Date.now() });
     },
-    [],
+    [reloadGate],
   );
 
   const libraries = useMemo(() => entries.filter((e) => e.type === "library").map((e) => e.path), [entries]);
   // Biblioteca de trabalho: a do documento ativo, ou a primeira existente.
   const currentLibrary = activePath ? libraryOf(activePath) : (libraries[0] ?? null);
+
+  // ---------- Notas do banco (API v1) ----------
+  // Markdown aberto: procura a nota no banco; sem nota (ou API fora do contrato), edita como arquivo.
+  const activeMarkdownPath = useMemo(() => {
+    const d = docs.find((x) => x.path === activePath);
+    return d?.kind === "markdown" ? d.path : null;
+  }, [docs, activePath]);
+  useEffect(() => {
+    const path = activeMarkdownPath;
+    if (!path || path in noteIds) return;
+    let alive = true;
+    void findNoteByPath(apiV1, path).then((n) => alive && setNoteIds((prev) => (path in prev ? prev : { ...prev, [path]: n?.id ?? null })));
+    return () => {
+      alive = false;
+    };
+  }, [activeMarkdownPath, noteIds]);
+  const activeNoteId = activePath ? (noteIds[activePath] ?? null) : null;
+
+  // Biblioteca de trabalho no banco: a da nota aberta ou, sem nota, a que casa com a biblioteca de arquivos atual.
+  useEffect(() => {
+    if (activeNoteId || !currentLibrary) return;
+    let alive = true;
+    apiV1.libraries
+      .list()
+      .then((libs) => {
+        if (!alive || !Array.isArray(libs)) return;
+        setFallbackLibraryId((libs.find((l) => l.slug === currentLibrary || l.name === currentLibrary) ?? libs[0])?.id ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [activeNoteId, currentLibrary]);
+  const libraryId = activeNote?.library_id ?? fallbackLibraryId;
+
+  /** Abre uma nota do banco pelo id (backlinks, grafo, quick switcher, entregas…). */
+  const openNoteSummary = useCallback(
+    async (n: Pick<NoteSummary, "id" | "library_id" | "folder_path" | "slug">) => {
+      try {
+        const lib = await apiV1.libraries.get(n.library_id);
+        await openPath(pathOfNote(n, lib), undefined, n.id);
+      } catch (err) {
+        setTreeError(`Não foi possível abrir a nota: ${errorMessage(err)}`);
+      }
+    },
+    [openPath],
+  );
+  const openNoteById = useCallback(
+    async (id: string) => {
+      try {
+        await openNoteSummary(await apiV1.notes.get(id));
+      } catch (err) {
+        setTreeError(`Não foi possível abrir a nota: ${errorMessage(err)}`);
+      }
+    },
+    [openNoteSummary],
+  );
+
+  /** [[alvo]] numa nota do banco: resolve na biblioteca da nota; sem nota, oferece criar. */
+  const openNoteLink = useCallback(
+    async (target: string) => {
+      const lib = activeNote?.library_id;
+      if (!lib) return;
+      try {
+        const r = await apiV1.links.resolve(lib, stripExtension(target.trim()));
+        if (r.note_id) return void (await openNoteById(r.note_id));
+      } catch (err) {
+        return setTreeError(`Não foi possível resolver o link: ${errorMessage(err)}`);
+      }
+      setTool("new-note"); // CA1: link para nota inexistente → adicionar nota (o nome ainda não vem preenchido)
+    },
+    [activeNote?.library_id, openNoteById],
+  );
+
+  /** Ferramentas da nota gravam o que está pendente antes de abrir (a revisão atual tem que estar em dia). */
+  const openTool = useCallback(async (next: KnowledgeTool) => {
+    if (NOTE_TOOLS.includes(next)) {
+      if (!activeSaveRef.current) return;
+      await activeSaveRef.current.flush();
+    }
+    setTool(next);
+  }, []);
+
+  /** A nota aberta mudou por fora do editor: recarrega pelo `useSave` e deixa a troca de nota esperar. */
+  const noteChangedOutside = useCallback(
+    (n: Note) => {
+      const save = activeSaveRef.current;
+      if (save && save.note?.id === n.id) reloadGate.track(save.reload());
+    },
+    [reloadGate],
+  );
+
+  /** Renomear/mover muda o caminho do arquivo: fecha a aba antiga e abre a nota no caminho novo. */
+  const noteRelocated = useCallback(
+    async (n: Note) => {
+      const oldPath = Object.entries(noteIds).find(([, id]) => id === n.id)?.[0];
+      if (oldPath) {
+        setDocs((prev) => prev.filter((d) => d.path !== oldPath));
+        setActivePath((p) => (p === oldPath ? null : p));
+        setNoteIds((prev) => {
+          const { [oldPath]: _gone, ...rest } = prev;
+          return rest;
+        });
+      }
+      await openNoteSummary(n);
+      await refreshTree();
+    },
+    [noteIds, openNoteSummary, refreshTree],
+  );
+
+  const changeSplitMode = useCallback((mode: SplitMode) => {
+    setSplitMode(mode);
+    writeSplitMode(mode);
+  }, []);
+
+  const selectTab = useCallback(
+    async (path: string) => {
+      await reloadGate.settled();
+      setActivePath(path);
+    },
+    [reloadGate],
+  );
 
   const newLibrary = useCallback(() => {
     setPrompt({
@@ -306,6 +469,10 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
       const doc = docsRef.current.find((d) => d.path === path);
       if (!doc) return;
       if (doc.state === "conflict") return; // o modal de conflito exige uma escolha antes
+      if (path === activePath && activeSaveRef.current) {
+        const result = await activeSaveRef.current.flush();
+        if (result.outcome === "conflito" || result.outcome === "erro") return; // não perde o texto
+      }
       await saveNow(path);
       const after = docsRef.current.find((d) => d.path === path);
       if (after && (after.state === "error" || after.state === "conflict")) return; // não perde o texto
@@ -315,7 +482,7 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
         return remaining;
       });
     },
-    [saveNow],
+    [saveNow, activePath],
   );
 
   // ---------- Gestão de pastas ----------
@@ -325,6 +492,7 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
       await flushAll(affected);
       const finalPath = await api.move(source, destination);
       setDocs((prev) => prev.map((d) => ({ ...d, path: remapPath(d.path, source, finalPath), name: baseName(remapPath(d.path, source, finalPath)) })));
+      setNoteIds((prev) => Object.fromEntries(Object.entries(prev).map(([k, v]) => [remapPath(k, source, finalPath), v])));
       setActivePath((p) => (p ? remapPath(p, source, finalPath) : p));
       await refreshTree();
     },
@@ -432,7 +600,7 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
       void refreshTree();
       void refreshIndex();
       const doc = docsRef.current.find((d) => d.path === activePath);
-      if (!doc || doc.state !== "saved" || saving.current.has(doc.path)) return;
+      if (!doc || doc.state !== "saved" || saving.current.has(doc.path) || noteIdsRef.current[doc.path]) return; // nota do banco: o useSave cuida
       try {
         const disk = await api.readFile(doc.path);
         const current = docsRef.current.find((d) => d.path === doc.path);
@@ -464,9 +632,20 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
     return () => window.removeEventListener("beforeunload", warn);
   }, [flushAll]);
 
+  // Depois de entrar de novo, regrava o que falhou com 401 enquanto a sessão estava expirada.
+  const wasBlocked = useRef(blocked);
+  useEffect(() => {
+    if (wasBlocked.current && !blocked) {
+      void flushAll();
+      void activeSaveRef.current?.flush();
+    }
+    wasBlocked.current = blocked;
+  }, [blocked, flushAll]);
+
   const unlessBlocked = (fn: () => void) => () => {
     if (!blockedRef.current) fn();
   };
+  const toggleSplit = () => changeSplitMode(splitMode === "single" ? "editor-preview" : "single");
   useKeyboardShortcuts({
     onCloseTab: unlessBlocked(() => activePath && void closeDoc(activePath)),
     onToggleLibraries: unlessBlocked(() => setLibraryOpen((v) => !v)),
@@ -478,7 +657,13 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
       setChatOpen(!anyOpen);
     }),
     onCommandPalette: unlessBlocked(() => setPaletteOpen((v) => !v)),
-    onSave: unlessBlocked(() => activePath && void saveNow(activePath)),
+    onQuickSwitcher: unlessBlocked(() => libraryId && setTool("quick-switcher")),
+    onRename: unlessBlocked(() => activeNote && void openTool("rename")),
+    // Um só Ctrl+S: nota do banco grava pela fila do useSave (a SaveBar não escuta a janela), arquivo pelo PUT.
+    onSave: unlessBlocked(() => {
+      if (activeSaveRef.current) void activeSaveRef.current.save();
+      else if (activePath) void saveNow(activePath);
+    }),
   });
 
   const activeDoc = docs.find((d) => d.path === activePath) ?? null;
@@ -493,14 +678,24 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
   // Sair: grava o que estiver pendente; se algo não gravou (erro, conflito, sessão já expirada), pergunta antes.
   // A decisão fica num efeito: só depois do render o estado dos documentos reflete o resultado das gravações.
   const [logoutRequested, setLogoutRequested] = useState(false);
+  const noteUnsaved = useRef(false);
   const logout = async () => {
     await flushAll();
+    const outcome = await activeSaveRef.current?.flush();
+    const s = activeSaveRef.current;
+    // Não lê `noteState` (estado React possivelmente velho): usa o resultado do flush e o estado atual do hook.
+    noteUnsaved.current =
+      outcome?.outcome === "conflito" ||
+      outcome?.outcome === "erro" ||
+      Boolean(s && (s.conflict || s.status === "conflito" || s.status === "erro" || s.status === "alterado" || s.pending));
     setLogoutRequested(true);
   };
   useEffect(() => {
     if (!logoutRequested) return;
     setLogoutRequested(false);
-    const pending = docs.some((d) => d.content !== d.savedContent || d.state === "conflict" || d.state === "error");
+    const pending =
+      docs.some((d) => d.content !== d.savedContent || d.state === "conflict" || d.state === "error") ||
+      noteUnsaved.current;
     if (!pending) {
       void finishLogout();
       return;
@@ -526,13 +721,23 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
       )}
     </>
   );
+  const registerSave = useCallback((save: UseSaveResult | null) => {
+    activeSaveRef.current = save;
+    if (!save) {
+      setActiveNote(null);
+      setNoteState(null);
+    }
+  }, []);
   const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
 
   return (
     <div className="studio" inert={blocked} aria-hidden={blocked || undefined}>
       <AppHeader
         index={index}
-        saveState={activeDoc?.state ?? null}
+        saveState={activeNoteId ? noteState : (activeDoc?.state ?? null)}
+        hasNote={Boolean(activeNote) && Boolean(activeNoteId)}
+        hasLibrary={Boolean(libraryId)}
+        onOpenTool={(t) => void openTool(t)}
         isLibraryPanelOpen={libraryOpen}
         isChatOpen={chatOpen}
         theme={theme}
@@ -554,7 +759,7 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
         )}
 
         <main className="workspace">
-          <DocumentTabs documents={docs} activePath={activePath} onSelect={setActivePath} onClose={(p) => void closeDoc(p)} />
+          <DocumentTabs documents={docs} activePath={activePath} onSelect={(p) => void selectTab(p)} onClose={(p) => void closeDoc(p)} />
           <div className="workspace-body">
             <ErrorBoundary area="Área de trabalho" key={activePath ?? "vazio"}>
             {!activeDoc ? (
@@ -578,7 +783,7 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
                         <LibraryBig size={14} /> Nova biblioteca
                       </button>
                       <button type="button" className="btn btn-ghost" onClick={() => setPaletteOpen(true)}>
-                        Buscar <span className="kbd">Ctrl K</span>
+                        Buscar <span className="kbd">Ctrl P</span>
                       </button>
                       {!libraryOpen && logoutButton}
                     </div>
@@ -602,6 +807,30 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
               <Suspense fallback={<div className="canvas-loading">Carregando o canvas…</div>}>
                 <DiagramCanvas key={activeDoc.path} doc={activeDoc} theme={theme} onChange={handleChange} />
               </Suspense>
+            ) : activeNoteId === null && !(activeDoc.path in noteIds) ? (
+              <div className="workspace-empty" role="status">
+                Abrindo a nota…
+              </div>
+            ) : activeNoteId ? (
+              <NoteWorkspace
+                key={activeNoteId}
+                noteId={activeNoteId}
+                path={activeDoc.path}
+                api={apiV1}
+                entries={entries}
+                theme={theme}
+                jumpTo={jump}
+                splitMode={splitMode}
+                onSplitModeChange={changeSplitMode}
+                secondNoteId={secondNoteId}
+                onPickSecond={() => void openTool("quick-switcher-second")}
+                onOpenLink={(t) => void openNoteLink(t)}
+                onOpenPath={(p) => void openPath(p)}
+                onCreateFromLink={() => setTool("new-note")}
+                registerSave={registerSave}
+                onNote={setActiveNote}
+                onState={setNoteState}
+              />
             ) : (
               <MarkdownEditor
                 key={activeDoc.path}
@@ -641,6 +870,31 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
           onNewDiagram={() => createDocument("", "diagram")}
           onNewLibrary={newLibrary}
           onToggleTheme={toggleTheme}
+          onQuickSwitcher={libraryId ? () => setTool("quick-switcher") : undefined}
+          onRenameNote={activeNote ? () => void openTool("rename") : undefined}
+          onToggleSplit={activeNote ? toggleSplit : undefined}
+          onOpenHistory={activeNote ? () => void openTool("history") : undefined}
+          onOpenDeliveries={libraryId ? () => setTool("deliveries") : undefined}
+          onOpenGlobalGraph={libraryId ? () => setTool("graph") : undefined}
+          onOpenHealth={libraryId ? () => setTool("health") : undefined}
+          onOpenAttachments={libraryId ? () => setTool("attachments") : undefined}
+        />
+      )}
+      {tool && (
+        <KnowledgeTools
+          tool={tool}
+          api={apiV1}
+          note={activeNoteId ? activeNote : null}
+          libraryId={libraryId}
+          onClose={() => setTool(null)}
+          onOpenNote={(id) => void openNoteById(id)}
+          onNoteChanged={noteChangedOutside}
+          onRelocated={(n) => void noteRelocated(n)}
+          onPickSecond={(n) => {
+            setSecondNoteId(n.id);
+            changeSplitMode("two-notes");
+          }}
+          onTreeChanged={() => void refreshTree()}
         />
       )}
       {conflict && (

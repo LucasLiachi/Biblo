@@ -123,10 +123,13 @@ function messageOf(e: unknown): string {
 
 // --- Rascunhos não gravados: store do módulo (sobrevive à desmontagem do componente) ---------------------
 let pendingStore: PendingConflict[] = [];
+/** Geração da sessão: sobe ao sair. Um `useSave` montado numa geração antiga não registra mais pendências. */
+let sessionEpoch = 0;
 const pendingListeners = new Set<() => void>();
 const emitPending = () => pendingListeners.forEach((l) => l());
 
-function recordPendingConflict(c: PendingConflict) {
+function recordPendingConflict(c: PendingConflict, epoch: number) {
+  if (epoch !== sessionEpoch) return; // flush tardio de uma sessão que já saiu
   pendingStore = [...pendingStore.filter((x) => x.note_id !== c.note_id), c];
   emitPending();
 }
@@ -139,6 +142,7 @@ function removePendingConflict(noteId: Id) {
 
 /** Esvazia a lista de rascunhos não gravados (testes; ou ao sair da sessão). */
 export function clearPendingConflicts() {
+  sessionEpoch++;
   pendingStore = [];
   emitPending();
 }
@@ -206,7 +210,8 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
     savedSeq.current.set(n.id, Math.max(savedSeq.current.get(n.id) ?? -1, seq));
   };
 
-  const addPendingConflict = recordPendingConflict;
+  const mountEpoch = useRef(sessionEpoch).current;
+  const addPendingConflict = (c: PendingConflict) => recordPendingConflict(c, mountEpoch);
   const dismissPendingConflict = useCallback((id: Id) => removePendingConflict(id), []);
   /** A gravação `seq` desta nota já foi coberta por outra que deu certo. */
   const covered = (id: Id, seq: number) => (savedSeq.current.get(id) ?? -1) >= seq;
