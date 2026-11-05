@@ -1,11 +1,13 @@
 import secrets
 from pathlib import Path
 
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.services.bootstrap_token import MIN_LENGTH as MIN_SESSION_TOKEN_LENGTH
+from app.services.bootstrap_token import SessionTokenFileError, load_or_create_session_token
+
 # Placeholders publicados em documentação antiga; nunca aceitos como senha real.
-MIN_SESSION_TOKEN_LENGTH = 32
 KNOWN_INSECURE_PASSWORDS = {"biblo_secret_pass", "biblo_dev_pass", "postgres", "changeme"}
 
 
@@ -54,8 +56,13 @@ class Settings(BaseSettings):
         "http://127.0.0.1:2010",
     ]
 
-    # Token de login do humano (POST /api/session) e header X-Biblo-Token para scripts. Obrigatório fora de teste.
-    SESSION_TOKEN: str = ""
+    # Token de login do humano (POST /api/session) e header X-Biblo-Token para scripts. Opcional: vazio = a API o gera
+    # em SESSION_TOKEN_FILE na primeira subida (KB-T09). Com valor no ambiente, ele tem prioridade. Fora do repr.
+    SESSION_TOKEN: str = Field(default="", repr=False)
+    SESSION_TOKEN_FILE: Path = Path("/data/.session-token")
+
+    # Provisionamento do token de serviço do Vegapunk (KB-T09): diretório compartilhado com o ailab_vegapunk (leitura lá).
+    BIBLO_SERVICE_TOKEN_DIR: Path = Path("/run/biblo-service")
 
     @field_validator("DB_PASSWORD")
     @classmethod
@@ -68,17 +75,23 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def require_session_token(self) -> "Settings":
-        """O token de login do humano é obrigatório e forte fora de teste (nada de gerar um aleatório em silêncio)."""
+        """Token forte fora de teste: do ambiente (prioridade) ou do arquivo, que a API gera na primeira subida."""
         token = self.SESSION_TOKEN.strip()
         self.SESSION_TOKEN = token  # o login compara exatamente o valor que passou na validação
         if self.BIBLO_ENV == "test":
             if not token:
                 self.SESSION_TOKEN = secrets.token_urlsafe(32)
             return self
+        if not token:
+            try:
+                self.SESSION_TOKEN = load_or_create_session_token(self.SESSION_TOKEN_FILE, MIN_SESSION_TOKEN_LENGTH)
+            except SessionTokenFileError as exc:
+                raise ValueError(str(exc)) from None
+            return self
         if len(token) < MIN_SESSION_TOKEN_LENGTH:
             raise ValueError(
-                f"SESSION_TOKEN ausente ou curto (mínimo {MIN_SESSION_TOKEN_LENGTH} caracteres). "
-                "Gere com: openssl rand -base64 32 e grave no Biblo/.env"
+                f"SESSION_TOKEN curto (mínimo {MIN_SESSION_TOKEN_LENGTH} caracteres). "
+                "Gere com: openssl rand -base64 32, ou deixe vazio para a API gerar o token em data/.session-token"
             )
         return self
 

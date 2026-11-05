@@ -52,3 +52,6 @@ Thumbs.db
 
 # Dumps do banco (pg_dump antes de migração): nunca vão para o Git
 /backups/
+
+# Estado local gerado pela API (token de sessão em data/.session-token): nunca vai para o Git nem para a imagem
+/data/

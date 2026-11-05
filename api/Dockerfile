@@ -10,6 +10,9 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app/ ./app/
 
+# /data guarda o token de sessão gerado (SESSION_TOKEN_FILE). No compose é um bind mount do host (Biblo/data, 1000:1000).
+RUN mkdir -p /data && chown 1000:1000 /data
+
 # Arquivos das bibliotecas pertencem ao usuário do host: o processo roda com o UID/GID dele
 # (definidos no compose), nunca como root.
 USER 1000:1000

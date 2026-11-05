@@ -1,4 +1,7 @@
-"""Configuração da sessão (revisão do KB-T02): SESSION_TOKEN obrigatório fora de teste e origens do web atual."""
+"""Configuração da sessão (KB-T02/KB-T09): token forte fora de teste (do ambiente ou gerado em arquivo) e origens do web."""
+
+from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -8,15 +11,45 @@ from app.config import Settings
 STRONG = "q" * 32
 
 
-def _settings(**overrides: str) -> Settings:
+def _settings(**overrides: Any) -> Settings:
     return Settings(_env_file=None, DB_PASSWORD="senha-de-teste-forte", **overrides)  # type: ignore[call-arg]
 
 
 @pytest.mark.parametrize("env", ["dev", "prod", "producao", ""])
-@pytest.mark.parametrize("token", ["", "   ", "curto", "x" * 31])
-def test_missing_or_short_session_token_is_refused_outside_test(env: str, token: str) -> None:
+@pytest.mark.parametrize("token", ["curto", "x" * 31])
+def test_short_session_token_is_refused_outside_test(env: str, token: str) -> None:
     with pytest.raises(ValidationError, match="openssl rand -base64 32"):
         _settings(BIBLO_ENV=env, SESSION_TOKEN=token)
+
+
+@pytest.mark.parametrize("env", ["dev", "prod", "producao", ""])
+@pytest.mark.parametrize("token", ["", "   "])
+def test_empty_session_token_outside_test_is_generated_in_the_file(env: str, token: str, tmp_path: Path) -> None:
+    f = tmp_path / ".session-token"
+    s = _settings(BIBLO_ENV=env, SESSION_TOKEN=token, SESSION_TOKEN_FILE=str(f))
+    assert len(s.SESSION_TOKEN) >= 32 and f.read_text().strip() == s.SESSION_TOKEN
+    assert _settings(BIBLO_ENV=env, SESSION_TOKEN=token, SESSION_TOKEN_FILE=str(f)).SESSION_TOKEN == s.SESSION_TOKEN
+
+
+def test_environment_token_has_priority_over_the_file(tmp_path: Path) -> None:
+    f = tmp_path / ".session-token"
+    f.write_text("a" * 40 + "\n")
+    f.chmod(0o600)
+    assert _settings(BIBLO_ENV="dev", SESSION_TOKEN=STRONG, SESSION_TOKEN_FILE=str(f)).SESSION_TOKEN == STRONG
+    assert not (tmp_path / "outro").exists()
+
+
+def test_short_file_is_refused_with_a_clear_error_that_hides_the_value(tmp_path: Path) -> None:
+    f = tmp_path / ".session-token"
+    f.write_text("segredo-curto\n")
+    f.chmod(0o600)
+    with pytest.raises(ValidationError, match="curto demais") as exc:
+        _settings(BIBLO_ENV="dev", SESSION_TOKEN="", SESSION_TOKEN_FILE=str(f))
+    assert "segredo-curto" not in str(exc.value)
+
+
+def test_settings_repr_never_shows_the_session_token() -> None:
+    assert STRONG not in repr(_settings(BIBLO_ENV="dev", SESSION_TOKEN=STRONG))
 
 
 def test_strong_session_token_is_kept_as_is() -> None:

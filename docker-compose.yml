@@ -42,8 +42,12 @@ x-api-env: &api-env
   MAX_CHUNKS_PER_DOC: ${MAX_CHUNKS_PER_DOC:-100}
   RAG_MAX_CONTEXT_TOKENS: ${RAG_MAX_CONTEXT_TOKENS:-4000}
   WATCHER_MODE: ${WATCHER_MODE:-auto}
-  # Login do humano (POST /api/session) e X-Biblo-Token de scripts. Sem valor, o compose nem sobe.
-  SESSION_TOKEN: ${SESSION_TOKEN:?defina SESSION_TOKEN no Biblo/.env (gere com openssl rand -base64 32)}
+  # Login do humano (POST /api/session) e X-Biblo-Token de scripts. OPCIONAL: vazio = a API gera o token na primeira
+  # subida em /data/.session-token (no host: Biblo/data/.session-token, modo 600). Se definido aqui, tem prioridade.
+  SESSION_TOKEN: ${SESSION_TOKEN:-}
+  SESSION_TOKEN_FILE: /data/.session-token
+  # Token de serviço do Vegapunk: a API grava vegapunk.token neste diretório (ver volume do biblo_api).
+  BIBLO_SERVICE_TOKEN_DIR: /run/biblo-service
   # Só o biblo_web (nginx) pode informar o IP real do navegador: o limite de tentativas usa esse IP.
   FORWARDED_ALLOW_IPS: 172.31.61.10
 
@@ -80,6 +84,15 @@ services:
     environment: *api-env
     volumes:
       - ./bibliotecas:/bibliotecas:rw
+      # Token de sessão gerado pela API (data/.session-token, modo 600; leia com: cat Biblo/data/.session-token).
+      # Antes do primeiro up o diretório do host precisa existir e ser do usuário do container (1000:1000):
+      #   mkdir -p data && chown 1000:1000 data   (ou o mesmo UID/GID de BIBLO_UID/BIBLO_GID)
+      # Fora do Git (.gitignore) e fora da imagem (api/.dockerignore).
+      - ./data:/data:rw
+      # Token de serviço do Vegapunk (KB-T09): a API grava vegapunk.token aqui (modo 600) e o ailab_vegapunk monta a
+      # mesma pasta SÓ LEITURA. A pasta do host (AILab/secrets/biblo-service, dono 1000:1000) é criada fora deste
+      # compose: Constitution § 2 e § 3 (sem depends_on entre composes). Sem a pasta, o Biblo sobe sem o Vegapunk.
+      - ../secrets/biblo-service:/run/biblo-service:rw
       # Vault do Vegapunk para o importador (KB-T07): somente leitura, nada é escrito nele.
       #   docker compose exec biblo_api python -m app.importer --from /importar/second-brain --library second-brain [--apply]
       - ../Vegapunk/second-brain:/importar/second-brain:ro
