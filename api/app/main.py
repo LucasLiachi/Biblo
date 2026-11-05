@@ -21,7 +21,7 @@ from app.routers.mcp_routes import router as mcp_router
 from app.routers.notes import router as notes_router
 from app.routers.search import router as search_router
 from app.routers.settings import router as settings_router
-from app.services import auth, auth_session, llm_settings
+from app.services import auth, auth_session, bootstrap_service, llm_settings
 from app.services.embeddings import embeddings_client
 from app.services.indexer import Indexer, set_indexer
 
@@ -38,6 +38,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async with connection_pool.acquire() as conn:
             if await db.ensure_schema(conn):
                 log.warning("Schema do índice (re)criado; as bibliotecas serão reindexadas do disco.")
+        try:  # depois das migrações e com o pool aberto; falhar aqui não derruba a API (o Vegapunk só fica sem token)
+            await bootstrap_service.ensure_vegapunk_client(connection_pool, settings.BIBLO_SERVICE_TOKEN_DIR)
+        except Exception as exc:
+            log.error("Provisionamento do token do Vegapunk falhou (%s).", type(exc).__name__)
     except Exception as exc:  # API segue servindo as bibliotecas mesmo sem banco
         log.error("Banco indisponível (%s). Edição funciona; busca e chat ficam desativados.", exc)
         connection_pool = None
