@@ -49,3 +49,6 @@ Thumbs.db
 # Metadado de download do Windows (ADS)
 *:Zone.Identifier
 *.tsbuildinfo
+
+# Dumps do banco (pg_dump antes de migração): nunca vão para o Git
+/backups/
