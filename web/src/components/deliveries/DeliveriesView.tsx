@@ -1,9 +1,11 @@
-import { ExternalLink, FileText, Folder, GitCommit, Inbox, RotateCcw, ShieldAlert } from "lucide-react";
+import { ChevronDown, ExternalLink, FileText, Folder, GitCommit, Inbox, RotateCcw, ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
+  ConflictError,
   createApiV1,
   undoTarget,
+  type NoteDiff,
   type ApiV1,
   type Delivery,
   type Id,
@@ -49,6 +51,29 @@ function formatDate(iso: string): string {
   }
 }
 
+/** Número da revisão de origem em "Restaurada da vN"; null se o label não segue o formato. */
+function restoredFrom(label: string | null): number | null {
+  const m = /^Restaurada da v(\d+)$/.exec(label ?? "");
+  return m ? Number(m[1]) : null;
+}
+
+const PAGE_SIZE = 100;
+
+async function listAllNotes(
+  api: ApiV1,
+  libraryId: Id | undefined,
+  status: "ativa" | "arquivada",
+  signal?: AbortSignal,
+): Promise<NoteSummary[]> {
+  const all: NoteSummary[] = [];
+  for (;;) {
+    const page = await api.notes.list({ library_id: libraryId, status, limit: PAGE_SIZE, offset: all.length }, { signal });
+    all.push(...page.items);
+    if (page.items.length === 0 || all.length >= page.total) break;
+  }
+  return all;
+}
+
 export function DeliveriesView({
   libraryId,
   api: apiProp,
@@ -62,6 +87,8 @@ export function DeliveriesView({
   const [notesMap, setNotesMap] = useState<Record<Id, NoteSummary>>({});
   const [confirmingDeliveryId, setConfirmingDeliveryId] = useState<Id | null>(null);
   const [busyId, setBusyId] = useState<Id | null>(null);
+  const [undoneIds, setUndoneIds] = useState<Set<Id>>(new Set());
+  const [diffs, setDiffs] = useState<Record<Id, { loading: boolean; diff?: NoteDiff; error?: string }>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -70,14 +97,50 @@ export function DeliveriesView({
       setLoading(true);
       setError(null);
       try {
-        const [dlvs, notesPage] = await Promise.all([
+        const [dlvs, active, archived] = await Promise.all([
           api.deliveries.list({ library_id: libraryId }, { signal }),
-          api.notes.list({ library_id: libraryId }, { signal }),
+          listAllNotes(api, libraryId, "ativa", signal),
+          listAllNotes(api, libraryId, "arquivada", signal),
         ]);
         setDeliveries(dlvs);
         const map: Record<Id, NoteSummary> = {};
-        for (const n of notesPage.items) map[n.id] = n;
+        for (const n of [...active, ...archived]) map[n.id] = n;
         setNotesMap(map);
+
+        // Entrega 'revisar' desfeita = existe revisão 'restauracao' posterior a ela.
+        const undone = new Set<Id>();
+        for (const d of dlvs) {
+          if (d.type === "criar" && map[d.note_id]?.status === "arquivada") undone.add(d.id);
+        }
+        const revisar = dlvs.filter((d) => d.type === "revisar");
+        const noteIds = [...new Set(revisar.map((d) => d.note_id))];
+        const revsByNote = new Map<Id, Awaited<ReturnType<ApiV1["revisions"]["list"]>>>();
+        await Promise.all(
+          noteIds.map(async (id) => {
+            revsByNote.set(id, await api.revisions.list(id, { signal }));
+          }),
+        );
+        // Critério estrito: a restauração posterior precisa ter como origem a revisão previous_revision
+        // da entrega. A RevisionSummary não traz a origem estruturada; só o label "Restaurada da vN".
+        // Limitação: se o servidor usar outro formato de label, a entrega não é marcada como Desfeita
+        // (o 409 do If-Match continua protegendo o Desfazer).
+        const prevNumbers = new Map<Id, number>();
+        await Promise.all(
+          revisar.map(async (d) => {
+            if (d.previous_revision_id) {
+              prevNumbers.set(d.id, (await api.revisions.get(d.previous_revision_id, { signal })).number);
+            }
+          }),
+        );
+        for (const d of revisar) {
+          const prev = prevNumbers.get(d.id);
+          if (prev === undefined) continue;
+          const revs = revsByNote.get(d.note_id) ?? [];
+          if (revs.some((r) => r.type === "restauracao" && r.number > d.revision_number && restoredFrom(r.label) === prev)) {
+            undone.add(d.id);
+          }
+        }
+        setUndoneIds(undone);
       } catch (err) {
         if ((err as Error)?.name === "AbortError") return;
         setError(err instanceof Error ? err.message : "Não foi possível carregar as entregas.");
@@ -99,20 +162,52 @@ export function DeliveriesView({
     setBusyId(dlv.id);
     setError(null);
     try {
-      const currentNote = await api.notes.get(dlv.note_id);
+      // If-Match = revisão que a lista mostrou ao usuário. Se a nota mudou depois, a API responde 409.
+      const known = notesMap[dlv.note_id]?.current_revision;
+      const expected = known ?? (await api.notes.get(dlv.note_id)).current_revision;
       let updated: Note;
       if (action.action === "restaurar") {
-        updated = await api.revisions.restore(action.note_id, action.revision_id, currentNote.current_revision);
+        updated = await api.revisions.restore(action.note_id, action.revision_id, expected);
       } else {
-        updated = await api.notes.archive(action.note_id, currentNote.current_revision);
+        updated = await api.notes.archive(action.note_id, expected);
       }
       setConfirmingDeliveryId(null);
+      setUndoneIds((prev) => new Set(prev).add(dlv.id));
       await loadData();
       onUndone?.(updated, dlv);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Não foi possível desfazer a entrega.");
+      if (err instanceof ConflictError) {
+        setConfirmingDeliveryId(null);
+        await loadData();
+        setError("A nota mudou depois que a lista foi carregada. Lista recarregada; confira e tente de novo.");
+      } else {
+        setError(err instanceof Error ? err.message : "Não foi possível desfazer a entrega.");
+      }
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const toggleDiff = async (dlv: Delivery) => {
+    if (diffs[dlv.id]) {
+      setDiffs((prev) => {
+        const { [dlv.id]: _omit, ...rest } = prev;
+        return rest;
+      });
+      return;
+    }
+    setDiffs((prev) => ({ ...prev, [dlv.id]: { loading: true } }));
+    try {
+      const to = dlv.revision_number;
+      let from = to - 1;
+      if (dlv.previous_revision_id) from = (await api.revisions.get(dlv.previous_revision_id)).number;
+      const diff = await api.revisions.diff(dlv.note_id, from, to);
+      setDiffs((prev) => ({ ...prev, [dlv.id]: { loading: false, diff } }));
+    } catch (err) {
+      setDiffs((prev) => ({
+        ...prev,
+        [dlv.id]: { loading: false, error: err instanceof Error ? err.message : "Não foi possível carregar o diff." },
+      }));
     }
   };
 
@@ -201,6 +296,10 @@ export function DeliveriesView({
             const sourceTitle = dlv.source.title ?? dlv.source.url ?? dlv.idempotency_key;
             const safeUrl = toSafeHref(dlv.source.url);
             const isConfirming = confirmingDeliveryId === dlv.id;
+            const isUndone = undoneIds.has(dlv.id);
+            const diffState = diffs[dlv.id];
+            const isArchivedRevisar = dlv.type === "revisar" && noteInfo?.status === "arquivada";
+            const canDiff = dlv.type === "revisar" && !!dlv.previous_revision_id;
 
             return (
               <li
@@ -303,12 +402,30 @@ export function DeliveriesView({
                       <span>v{dlv.revision_number}</span>
                     </button>
 
+                    {canDiff && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ padding: "4px 8px", fontSize: "var(--text-xs)" }}
+                        aria-label={`${diffState ? "Ocultar" : "Ver"} diff da entrega ${sourceTitle}`}
+                        aria-expanded={!!diffState}
+                        onClick={() => void toggleDiff(dlv)}
+                      >
+                        <ChevronDown size={12} aria-hidden="true" />
+                        <span>Diff</span>
+                      </button>
+                    )}
+
+                    {isUndone && <span className="canvas-autosave-badge">Desfeita</span>}
+                    {isArchivedRevisar && <span className="canvas-autosave-badge">Nota arquivada</span>}
+
                     <button
                       type="button"
                       className="btn btn-danger"
                       style={{ padding: "4px 8px", fontSize: "var(--text-xs)" }}
                       aria-label={`Desfazer entrega ${sourceTitle}`}
-                      disabled={busyId !== null}
+                      disabled={busyId !== null || isUndone || isArchivedRevisar}
+                      title={isArchivedRevisar ? "Nota arquivada: desarquivar antes de desfazer a revisão." : undefined}
                       onClick={() => handleUndoClick(dlv)}
                     >
                       <RotateCcw size={12} aria-hidden="true" />
@@ -316,6 +433,44 @@ export function DeliveriesView({
                     </button>
                   </div>
                 </div>
+
+                {diffState && (
+                  <div
+                    role="region"
+                    aria-label={`Diff da entrega ${sourceTitle}`}
+                    style={{ fontFamily: "var(--font-mono)", fontSize: "var(--text-xs)", overflow: "auto", maxHeight: 320 }}
+                  >
+                    {diffState.loading && <p>Carregando diff…</p>}
+                    {diffState.error && <p role="alert">{diffState.error}</p>}
+                    {diffState.diff && (
+                      <>
+                        {diffState.diff.frontmatter_changes.map((c) => (
+                          <div key={c.key}>
+                            {c.key}: {JSON.stringify(c.before)} → {JSON.stringify(c.after)}
+                          </div>
+                        ))}
+                        {diffState.diff.lines.every((l) => l.op === "equal") &&
+                          diffState.diff.frontmatter_changes.length === 0 && <p>Sem diferenças.</p>}
+                        {diffState.diff.lines
+                          .filter((l) => l.op !== "equal")
+                          .map((l, i) => (
+                            <div
+                              key={i}
+                              data-op={l.op}
+                              style={{
+                                whiteSpace: "pre-wrap",
+                                background: l.op === "add" ? "var(--status-success-bg)" : "var(--status-danger-bg)",
+                                color: l.op === "add" ? "var(--status-success-fg)" : "var(--status-danger-fg)",
+                              }}
+                            >
+                              {l.op === "add" ? "+ " : "- "}
+                              {l.text}
+                            </div>
+                          ))}
+                      </>
+                    )}
+                  </div>
+                )}
 
                 {isConfirming && (
                   <div
