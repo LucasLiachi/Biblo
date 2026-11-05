@@ -80,6 +80,9 @@ services:
     environment: *api-env
     volumes:
       - ./bibliotecas:/bibliotecas:rw
+      # Vault do Vegapunk para o importador (KB-T07): somente leitura, nada é escrito nele.
+      #   docker compose exec biblo_api python -m app.importer --from /importar/second-brain --library second-brain [--apply]
+      - ../Vegapunk/second-brain:/importar/second-brain:ro
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS -H 'Host: localhost' http://localhost:8000/api/health || exit 1"]
       interval: 10s
