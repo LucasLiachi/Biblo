@@ -456,6 +456,25 @@ describe("useSave: troca de nota e desmontagem não perdem o rascunho (revisão 
     });
     expect(fire()).toBe(false);
   });
+
+  it("beforeunload avisa também quando só restam rascunhos não gravados no store (vivem só na memória)", async () => {
+    const first = await setup();
+    const rev = first.current().note!.current_revision;
+    await first.api.notes.update(ID, { body: "outra aba" }, rev, { type: "manual" });
+    act(() => first.current().setBody("rascunho"));
+    first.hook.unmount();
+    await flush();
+    const again = await setup();
+    expect(again.current().pendingConflicts).toHaveLength(1);
+    expect(again.current().dirty).toBe(false);
+    const e = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(true);
+    act(() => again.current().dismissPendingConflict(ID));
+    const e2 = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(e2);
+    expect(e2.defaultPrevented).toBe(false);
+  });
 });
 
 describe("useSave: conflito no Descartar (revisão do ED-T02)", () => {
@@ -606,5 +625,30 @@ describe("useSave: 409 real depois de um autosave, sem edição nova (regressão
       expect(await current().save()).toMatchObject({ outcome: "conflito" });
     });
     expect(current().status).toBe("conflito");
+  });
+});
+
+describe("useSave: prazo estourado em flush desanexado", () => {
+  it("registra erro após 30 s e, se o PATCH atrasado enfim grava, o registro sai da lista", async () => {
+    let release: () => void = () => {};
+    let hang = true;
+    const lagging: typeof fetch = async (input, init) => {
+      if (init?.method === "PATCH" && hang) {
+        hang = false;
+        await new Promise<void>((r) => (release = r));
+      }
+      return mock.fetch(input, init);
+    };
+    const { current, hook } = await setup({ fetch: lagging });
+    act(() => current().setBody("rascunho preso"));
+    hook.unmount();
+    await advance(SAVE_TIMEOUT_MS);
+    const next = await setup({ fetch: lagging });
+    expect(next.current().pendingConflicts).toHaveLength(1);
+    expect(next.current().pendingConflicts[0]).toMatchObject({ note_id: ID, kind: "erro", patch: { body: "rascunho preso" } });
+    release();
+    await flush();
+    expect(patches()).toHaveLength(1);
+    expect(next.current().pendingConflicts).toEqual([]);
   });
 });

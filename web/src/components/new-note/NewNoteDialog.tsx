@@ -41,6 +41,8 @@ export interface NewNoteDialogProps {
   libraryId: Id;
   defaultFolderId?: Id | null;
   initialTab?: NewNoteTab;
+  /** Título já preenchido (nome de um `[[link]]` para nota inexistente). */
+  initialTitle?: string;
   api?: ApiV1;
   onCreated?: (note: Note) => void;
   onImported?: (report: ImportReport) => void;
@@ -51,6 +53,7 @@ export function NewNoteDialog({
   libraryId,
   defaultFolderId = null,
   initialTab = "new",
+  initialTitle = "",
   api: apiProp,
   onCreated,
   onImported,
@@ -64,7 +67,7 @@ export function NewNoteDialog({
   const [folderId, setFolderId] = useState<Id | null>(defaultFolderId);
 
   // Campos de Nova Nota / Colar Markdown
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(initialTitle);
   const [area, setArea] = useState("TEC");
   const [subarea, setSubarea] = useState("IA");
   const [tipo, setTipo] = useState<NoteKind>("permanente");

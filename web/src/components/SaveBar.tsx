@@ -94,8 +94,20 @@ function SaveVersionDialog({ save, onClose }: { save: UseSaveResult; onClose: ()
   );
 }
 
-function PendingDraft({ item, onDismiss, onRecover }: { item: PendingConflict; onDismiss: () => void; onRecover?: () => void }) {
+function PendingDraft({
+  item,
+  onDismiss,
+  onRecover,
+  dirty = false,
+}: {
+  item: PendingConflict;
+  onDismiss: () => void;
+  onRecover?: () => void;
+  /** A nota aberta tem texto digitado que a recuperação sobrescreveria. */
+  dirty?: boolean;
+}) {
   const [open, setOpen] = useState(false);
+  const [confirmRecover, setConfirmRecover] = useState(false);
   const diffId = useId();
   const name = item.title || item.note_id;
   const mine = item.patch.body;
@@ -116,13 +128,33 @@ function PendingDraft({ item, onDismiss, onRecover }: { item: PendingConflict; o
         Ver diferença
       </button>{" "}
       {onRecover && (
-        <button type="button" className="btn btn-primary" aria-label={`Recuperar rascunho: ${name}`} onClick={onRecover}>
+        <button
+          type="button"
+          className="btn btn-primary"
+          aria-label={`Recuperar rascunho: ${name}`}
+          title="Coloca o rascunho no editor; ao salvar, ele grava por cima da versão atual do servidor"
+          onClick={() => (dirty ? setConfirmRecover(true) : onRecover())}
+        >
           Recuperar rascunho
         </button>
       )}{" "}
       <button type="button" className="btn btn-secondary" aria-label={`Dispensar: ${name}`} onClick={onDismiss}>
         Dispensar
       </button>
+      {onRecover && <small> Recuperar e salvar grava por cima da versão atual do servidor.</small>}
+      {confirmRecover && onRecover && (
+        <ConfirmDialog
+          request={{
+            title: `Recuperar rascunho: ${name}?`,
+            message:
+              "O que você digitou depois de reabrir a nota será substituído pelo rascunho. Ao salvar, o rascunho grava por cima da versão atual do servidor.",
+            confirmLabel: "Recuperar",
+            danger: true,
+            onConfirm: onRecover,
+          }}
+          onClose={() => setConfirmRecover(false)}
+        />
+      )}
       <div id={diffId} hidden={!open}>
         {open &&
           (item.current && mine !== undefined ? (
@@ -158,6 +190,7 @@ function PendingDrafts({ save, onRecoverDraft }: { save: UseSaveResult; onRecove
               <PendingDraft
                 key={item.note_id}
                 item={item}
+                dirty={save.note?.id === item.note_id && save.dirty}
                 onDismiss={() => save.dismissPendingConflict(item.note_id)}
                 // só a nota aberta, fora de conflito, pode receber o rascunho de volta
                 onRecover={

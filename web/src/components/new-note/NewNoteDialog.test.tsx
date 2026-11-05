@@ -9,6 +9,13 @@ afterEach(() => {
 });
 
 describe("NewNoteDialog (ED-T06 — CA12)", () => {
+  it("abre com o título inicial vindo de um link para nota inexistente", async () => {
+    const api = createApiV1({ fetch: createMockApi().fetch });
+    render(<NewNoteDialog libraryId={FIXTURE_IDS.secondBrain} api={api} initialTitle="Grafos de Conhecimento" />);
+    const titleInput = (await screen.findByLabelText(/título da nota/i)) as HTMLInputElement;
+    expect(titleInput.value).toBe("Grafos de Conhecimento");
+  });
+
   it("cria uma nova nota na pasta escolhida com área e subárea válidas (CA12)", async () => {
     const mock = createMockApi();
     const api = createApiV1({ fetch: mock.fetch });

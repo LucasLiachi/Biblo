@@ -70,6 +70,8 @@ export interface KnowledgeToolsProps {
   /** A árvore de arquivos mudou (nota criada, importada, renomeada ou movida). */
   onTreeChanged: () => void;
   onSelectTag?: (tag: string) => void;
+  /** Título inicial do diálogo "Adicionar nota" (nome do link clicado). */
+  newNoteTitle?: string;
 }
 
 function Frame({ tool, onClose, notice, children }: { tool: KnowledgeTool; onClose: () => void; notice: string | null; children: ReactNode }) {
@@ -135,6 +137,7 @@ export function KnowledgeTools(props: KnowledgeToolsProps) {
         <NewNoteDialog
           libraryId={libraryId}
           api={api}
+          initialTitle={props.newNoteTitle}
           onClose={onClose}
           onCreated={(n) => {
             props.onTreeChanged();

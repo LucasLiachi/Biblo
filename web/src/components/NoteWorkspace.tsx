@@ -72,12 +72,14 @@ export interface NoteWorkspaceProps {
   entries: LibraryEntry[];
   theme: "dark" | "light";
   jumpTo?: { line: number; nonce: number } | null;
+  /** Seção de `[[nota#Seção]]` a mostrar ao abrir a nota. */
+  jumpSection?: { section: string; nonce: number } | null;
   splitMode: SplitMode;
   onSplitModeChange: (mode: SplitMode) => void;
   /** Segunda nota do modo "duas notas". */
   secondNoteId?: string | null;
   onPickSecond?: () => void;
-  onOpenLink: (target: string) => void;
+  onOpenLink: (target: string, section?: string | null) => void;
   onOpenPath: (path: string) => void;
   onCreateFromLink?: (name: string) => void;
   /** O App guarda a `UseSaveResult` da primária (Ctrl+S, flush ao sair, reload depois de mudanças externas). */
@@ -121,8 +123,9 @@ export function NoteWorkspace(props: NoteWorkspaceProps) {
       entries={entries}
       theme={theme}
       jumpTo={props.jumpTo}
+      jumpSection={props.jumpSection}
       onChange={(_p, content) => save.setBody(content)}
-      onOpenLink={(t) => props.onOpenLink(t)}
+      onOpenLink={(t, sec) => props.onOpenLink(t, sec)}
       onOpenPath={props.onOpenPath}
       apiV1={api}
       libraryId={libraryId}
@@ -141,7 +144,7 @@ export function NoteWorkspace(props: NoteWorkspaceProps) {
       library={path.split("/")[0] ?? ""}
       theme={theme}
       resolver={resolver}
-      onOpenLink={(t) => props.onOpenLink(t)}
+      onOpenLink={(t, sec) => props.onOpenLink(t, sec)}
       onCreateFromLink={props.onCreateFromLink}
     />
   );
@@ -165,7 +168,7 @@ export function NoteWorkspace(props: NoteWorkspaceProps) {
         secondaryTitle={props.secondNoteId ? undefined : "Segunda nota"}
         secondaryContent={
           props.secondNoteId ? (
-            <SecondNote key={props.secondNoteId} noteId={props.secondNoteId} api={api} entries={entries} theme={theme} onOpenLink={props.onOpenLink} onOpenPath={props.onOpenPath} onPick={props.onPickSecond} />
+            <SecondNote key={props.secondNoteId} noteId={props.secondNoteId} api={api} entries={entries} theme={theme} onOpenLink={props.onOpenLink} onCreateFromLink={props.onCreateFromLink} onOpenPath={props.onOpenPath} onPick={props.onPickSecond} />
           ) : (
             props.onPickSecond && (
               <div style={{ padding: "var(--space-4)" }}>
@@ -186,8 +189,9 @@ function SecondNote(props: {
   api: ApiV1;
   entries: LibraryEntry[];
   theme: "dark" | "light";
-  onOpenLink: (target: string) => void;
+  onOpenLink: (target: string, section?: string | null) => void;
   onOpenPath: (path: string) => void;
+  onCreateFromLink?: (name: string) => void;
   onPick?: () => void;
 }) {
   const { api, noteId } = props;
@@ -216,11 +220,12 @@ function SecondNote(props: {
         entries={props.entries}
         theme={props.theme}
         onChange={(_p, content) => save.setBody(content)}
-        onOpenLink={(t) => props.onOpenLink(t)}
+        onOpenLink={(t, sec) => props.onOpenLink(t, sec)}
         onOpenPath={props.onOpenPath}
         apiV1={api}
         libraryId={save.note.library_id}
         noteKey={noteId}
+        onCreateFromLink={props.onCreateFromLink}
       />
     </div>
   );

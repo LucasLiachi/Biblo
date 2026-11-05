@@ -43,7 +43,8 @@ import { livePreview, markdownSyntax, type HandlersRef } from "../lib/livePrevie
 import { editingKeymap, pasteHandler, wikilinkCompletionSource, type PasteHandlers } from "../lib/livePreview/commands";
 import { extractOutline, toggleTask } from "../lib/markdown";
 import { insideLibrary, libraryOf, stripExtension } from "../lib/paths";
-import { createV1LinkResolver } from "../lib/wikilinks";
+import { followWikilink } from "../lib/livePreview/widgets";
+import { createV1LinkResolver, parseWikilink, WIKILINK_RE as WIKILINK_FULL_RE, type WikilinkParts } from "../lib/wikilinks";
 import type { LinksInfo, LocalGraphData, OpenDocument, LibraryEntry } from "../types";
 import { Breadcrumb } from "./Breadcrumb";
 import { LocalGraphView } from "./LocalGraphView";
@@ -78,6 +79,8 @@ interface MarkdownEditorProps {
   entries: LibraryEntry[];
   theme: "dark" | "light";
   jumpTo?: { line: number; nonce: number } | null;
+  /** Rola até o cabeçalho cujo slug bate com `section` (de `[[nota#seção]]`); `nonce` refaz o salto. */
+  jumpSection?: { section: string; nonce: number } | null;
   onChange: (path: string, content: string) => void;
   /** `section` vem de `[[nota#seção]]`. */
   onOpenLink: (target: string, section?: string | null) => void;
@@ -127,13 +130,27 @@ const wikilinkHighlighter = ViewPlugin.fromClass(
   { decorations: (v) => v.decorations },
 );
 
-function wikilinkAt(view: EditorView, pos: number): string | null {
+function wikilinkAt(view: EditorView, pos: number): WikilinkParts | null {
   const line = view.state.doc.lineAt(pos);
-  for (const m of line.text.matchAll(WIKILINK_RE)) {
+  for (const m of line.text.matchAll(WIKILINK_FULL_RE)) {
     const from = line.from + m.index!;
-    if (pos >= from && pos <= from + m[0].length) return m[1].trim();
+    if (pos >= from && pos <= from + m[0].length) {
+      const inner = `${m[2]}${m[3] != null ? `#${m[3]}` : ""}${m[4] != null ? `|${m[4]}` : ""}`;
+      const parts = parseWikilink(inner);
+      return parts.target ? parts : null;
+    }
   }
   return null;
+}
+
+/** Slug de título para casar `[[nota#Seção]]` com o cabeçalho (sem acento, caixa ou pontuação). */
+export function sectionSlug(text: string): string {
+  return text
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 }
 
 function wrapSelection(view: EditorView, before: string, after = before, fallback = "texto") {
@@ -182,6 +199,7 @@ export function MarkdownEditor({
   entries,
   theme,
   jumpTo,
+  jumpSection,
   onChange,
   onOpenLink,
   onOpenPath,
@@ -202,6 +220,9 @@ export function MarkdownEditor({
   if (mode !== "reading") lastEditing.current = mode;
   const resolver = useMemo(() => (apiV1 && libraryId ? createV1LinkResolver(apiV1, libraryId) : null), [apiV1, libraryId]);
   const livePreviewSlot = useRef(new Compartment());
+  const savedState = useRef<{ path: string; state: EditorState } | null>(null);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   const [showSide, setShowSide] = useState(true);
   const [links, setLinks] = useState<LinksInfo | null>(null);
   const [linksError, setLinksError] = useState<string | null>(null);
@@ -273,7 +294,10 @@ export function MarkdownEditor({
       return { from: match.from + 2, options, validFor: /^[^\]\n]*$/ };
     };
 
-    const state = EditorState.create({
+    // Voltando da leitura, reaproveita o estado (histórico de desfazer, seleção) do mesmo documento.
+    const kept = savedState.current?.path === doc.path ? savedState.current.state : null;
+    savedState.current = null;
+    const fresh = EditorState.create({
       doc: doc.content,
       extensions: [
         lineNumbers(),
@@ -303,7 +327,7 @@ export function MarkdownEditor({
             const target = pos === null ? null : wikilinkAt(v, pos);
             if (!target) return false;
             event.preventDefault();
-            latest.current.onOpenLink(target);
+            void followWikilink(lpHandlers.current, target);
             return true;
           },
         }),
@@ -318,9 +342,16 @@ export function MarkdownEditor({
         EditorView.contentAttributes.of({ "aria-label": `Editor de ${doc.name}`, spellcheck: "true", lang: "pt-BR" }),
       ],
     });
+    const state = kept
+      ? kept.doc.toString() === doc.content
+        ? kept
+        : kept.update({ changes: { from: 0, to: kept.doc.length, insert: doc.content } }).state
+      : fresh;
     const editor = new EditorView({ state, parent: host.current });
+    editor.dispatch({ effects: livePreviewSlot.current.reconfigure(modeRef.current === "source" ? [] : livePreview(lpHandlers)) });
     view.current = editor;
     return () => {
+      savedState.current = { path: doc.path, state: editor.state };
       editor.destroy();
       view.current = null;
     };
@@ -343,6 +374,24 @@ export function MarkdownEditor({
     v.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: "start", yMargin: 40 }) });
     v.focus();
   }, [jumpTo]);
+
+  // [[nota#Seção]]: vai ao cabeçalho de mesmo slug (no editor, ou na leitura quando é o que está à vista).
+  useEffect(() => {
+    if (!jumpSection) return;
+    const want = sectionSlug(jumpSection.section);
+    if (!want) return;
+    if (mode === "reading" || mode === "split") {
+      const heading = [...(readingRef.current?.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6") ?? [])].find((h) => sectionSlug(h.textContent ?? "") === want);
+      heading?.scrollIntoView?.({ block: "start" });
+      if (mode === "reading") return;
+    }
+    const v = view.current;
+    const item = extractOutline(doc.content).find((o) => sectionSlug(o.text) === want);
+    if (!v || !item) return;
+    const line = v.state.doc.line(Math.min(item.line, v.state.doc.lines));
+    v.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: "start", yMargin: 40 }) });
+    v.focus();
+  }, [jumpSection]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Backlinks: recarrega quando o documento troca ou acaba de ser gravado (o índice já atualizou).
   useEffect(() => {

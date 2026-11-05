@@ -410,7 +410,8 @@ export function useSave(noteId: Id | null, options: UseSaveOptions): UseSaveResu
   // Aviso ao fechar/recarregar a página com rascunho não gravado.
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (!pendingRef.current && inFlight.current === 0) return;
+      // Os rascunhos do store (pendingConflicts) vivem só na memória desta aba: fechar a perde.
+      if (!pendingRef.current && inFlight.current === 0 && pendingStore.length === 0) return;
       e.preventDefault();
       e.returnValue = "";
     };

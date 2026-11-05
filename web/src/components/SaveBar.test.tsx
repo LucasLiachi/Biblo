@@ -292,6 +292,30 @@ describe("SaveBar: recuperar rascunho (ED-T11)", () => {
     expect(queryByRole("region", "Rascunhos não gravados")).toBeNull();
   });
 
+  it("com a nota alterada depois de reabrir, Recuperar pede confirmação antes de sobrescrever", async () => {
+    const view = await leaveWithConflictingDraft();
+    view.rerender(<Harness id={ID} />);
+    await flush();
+    act(() => setBody("digitei depois de reabrir"));
+    const region = getByRole("region", "Rascunhos não gravados");
+    expect(region.textContent).toMatch(/grava por cima da versão atual do servidor/);
+    click(getByRole("button", /^Recuperar rascunho/, region));
+    await flush();
+    const dialog = getByRole("dialog", /Recuperar rascunho/);
+    expect(dialog.textContent).toMatch(/digitou depois de reabrir/);
+    expect(lastSave!.body).toBe("digitei depois de reabrir");
+    click(getByRole("button", "Cancelar", dialog));
+    await flush();
+    expect(lastSave!.body).toBe("digitei depois de reabrir");
+    expect(queryByRole("region", "Rascunhos não gravados")).not.toBeNull();
+    click(getByRole("button", /^Recuperar rascunho/, getByRole("region", "Rascunhos não gravados")));
+    await flush();
+    click(getByRole("button", "Recuperar", getByRole("dialog", /Recuperar rascunho/)));
+    await flush();
+    expect(lastSave!.body).toBe("meu rascunho");
+    expect(queryByRole("region", "Rascunhos não gravados")).toBeNull();
+  });
+
   it("showPending={false} esconde a lista (a segunda SaveBar da divisão)", async () => {
     const view = await leaveWithConflictingDraft();
     view.rerender(<Harness id={FIXTURE_IDS.attention} showPending={false} />);

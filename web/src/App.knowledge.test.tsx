@@ -11,8 +11,28 @@ import { SPLIT_MODE_KEY } from "./components/NoteWorkspace";
 
 // O CodeMirror não roda bem no jsdom: um textarea faz o papel do editor.
 vi.mock("./components/MarkdownEditor", () => ({
-  MarkdownEditor: ({ doc, onChange }: { doc: { path: string; content: string }; onChange: (p: string, c: string) => void }) => (
-    <textarea aria-label="Editor" value={doc.content} onChange={(e) => onChange(doc.path, e.target.value)} />
+  MarkdownEditor: ({
+    doc,
+    onChange,
+    onOpenLink,
+    onCreateFromLink,
+    jumpSection,
+  }: {
+    doc: { path: string; content: string };
+    onChange: (p: string, c: string) => void;
+    onOpenLink?: (t: string, s?: string | null) => void;
+    onCreateFromLink?: (n: string) => void;
+    jumpSection?: { section: string } | null;
+  }) => (
+    <>
+      <textarea aria-label="Editor" value={doc.content} onChange={(e) => onChange(doc.path, e.target.value)} data-section={jumpSection?.section ?? ""} />
+      <button type="button" onClick={() => onOpenLink?.("2026-06-11_TEC_IA_CORE_embeddings-vetoriais_v01", "Definição")}>
+        link-com-secao
+      </button>
+      <button type="button" onClick={() => onCreateFromLink?.("Grafos de Conhecimento")}>
+        link-inexistente
+      </button>
+    </>
   ),
 }));
 
@@ -98,6 +118,28 @@ describe("App: nota do banco (API v1)", () => {
     fireEvent.click(await within(tree).findByText(`${SLUG}.md`));
     expect(await screen.findByLabelText("Editor")).toBeTruthy();
     expect(screen.queryByRole("group", { name: "Salvamento da nota" })).toBeNull();
+  });
+});
+
+describe("App: links com seção e criação (achados do ED-T04)", () => {
+  it("[[nota#Seção]] abre a nota e repassa a seção ao editor", async () => {
+    stub();
+    render(<App />);
+    await openNote();
+    // O clique é idempotente e openNoteLink ignora o link enquanto a nota ativa ainda carrega: repete até a seção chegar.
+    await waitFor(() => {
+      fireEvent.click(screen.getByText("link-com-secao"));
+      expect((screen.getByLabelText("Editor") as HTMLTextAreaElement).dataset.section).toBe("Definição");
+    });
+  });
+
+  it("link para nota inexistente abre Adicionar nota com o nome preenchido", async () => {
+    stub();
+    render(<App />);
+    await openNote();
+    fireEvent.click(screen.getByText("link-inexistente"));
+    const title = (await screen.findByLabelText(/título da nota/i)) as HTMLInputElement;
+    expect(title.value).toBe("Grafos de Conhecimento");
   });
 });
 

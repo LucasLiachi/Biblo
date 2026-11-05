@@ -109,7 +109,7 @@ export function editingKeymap(): Extension {
         { key: "Alt-ArrowDown", run: moveLineDown },
       ]),
     ),
-    // O atalho global da paleta (Ctrl+K) não deve disparar enquanto o editor trata o Ctrl+K.
+    // Ctrl+K é do editor (inserir link); a paleta é Ctrl+P. Não deixa o Ctrl+K subir para atalhos globais.
     EditorView.domEventHandlers({
       keydown(event) {
         if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.code === "KeyK") event.stopPropagation();

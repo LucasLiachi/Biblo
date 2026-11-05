@@ -132,6 +132,10 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
   const [prompt, setPrompt] = useState<PromptRequest | null>(null);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const [jump, setJump] = useState<{ line: number; nonce: number } | null>(null);
+  /** Seção de `[[nota#Seção]]`: vale só para a nota `noteId` (não reaparece ao abrir outra). */
+  const [jumpSection, setJumpSection] = useState<{ noteId: string; section: string; nonce: number } | null>(null);
+  /** Nome do link clicado: vira o título inicial de "Adicionar nota". */
+  const [newNoteTitle, setNewNoteTitle] = useState("");
 
   // ---------- Conhecimento (API v1) ----------
   /** Caminho → id da nota do banco (`undefined`: resolvendo; `null`: sem nota, edita como arquivo). */
@@ -337,20 +341,33 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
     [openNoteSummary],
   );
 
+  useEffect(() => {
+    if (tool !== "new-note") setNewNoteTitle("");
+  }, [tool]);
+
+  const createFromLink = useCallback((name: string) => {
+    setNewNoteTitle(name);
+    setTool("new-note");
+  }, []);
+
   /** [[alvo]] numa nota do banco: resolve na biblioteca da nota; sem nota, oferece criar. */
   const openNoteLink = useCallback(
-    async (target: string) => {
+    async (target: string, section?: string | null) => {
       const lib = activeNote?.library_id;
       if (!lib) return;
+      const name = stripExtension(target.trim());
       try {
-        const r = await apiV1.links.resolve(lib, stripExtension(target.trim()));
-        if (r.note_id) return void (await openNoteById(r.note_id));
+        const r = await apiV1.links.resolve(lib, name);
+        if (r.note_id) {
+          setJumpSection(section ? { noteId: r.note_id, section, nonce: Date.now() } : null);
+          return void (await openNoteById(r.note_id));
+        }
       } catch (err) {
         return setTreeError(`Não foi possível resolver o link: ${errorMessage(err)}`);
       }
-      setTool("new-note"); // CA1: link para nota inexistente → adicionar nota (o nome ainda não vem preenchido)
+      createFromLink(name); // CA1: link para nota inexistente → adicionar nota com o nome do link
     },
-    [activeNote?.library_id, openNoteById],
+    [activeNote?.library_id, openNoteById, createFromLink],
   );
 
   /** Ferramentas da nota gravam o que está pendente antes de abrir (a revisão atual tem que estar em dia). */
@@ -820,13 +837,14 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
                 entries={entries}
                 theme={theme}
                 jumpTo={jump}
+                jumpSection={jumpSection && jumpSection.noteId === activeNoteId ? jumpSection : null}
                 splitMode={splitMode}
                 onSplitModeChange={changeSplitMode}
                 secondNoteId={secondNoteId}
                 onPickSecond={() => void openTool("quick-switcher-second")}
-                onOpenLink={(t) => void openNoteLink(t)}
+                onOpenLink={(t, sec) => void openNoteLink(t, sec)}
                 onOpenPath={(p) => void openPath(p)}
-                onCreateFromLink={() => setTool("new-note")}
+                onCreateFromLink={createFromLink}
                 registerSave={registerSave}
                 onNote={setActiveNote}
                 onState={setNoteState}
@@ -886,6 +904,7 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
           api={apiV1}
           note={activeNoteId ? activeNote : null}
           libraryId={libraryId}
+          newNoteTitle={newNoteTitle}
           onClose={() => setTool(null)}
           onOpenNote={(id) => void openNoteById(id)}
           onNoteChanged={noteChangedOutside}

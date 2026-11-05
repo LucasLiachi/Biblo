@@ -188,7 +188,7 @@ export function fillEmbed(container: HTMLElement, result: EmbedResult, h: LivePr
   container.replaceChildren();
   container.dataset.state = result.kind;
   if (result.kind === "image") {
-    if (!result.src.startsWith("/")) return; // só anexo do próprio Biblo
+    if (!/^\/api\//.test(result.src)) return; // só anexo do próprio Biblo
     const img = document.createElement("img");
     img.alt = result.alt;
     img.src = result.src;
@@ -211,7 +211,7 @@ export function fillEmbed(container: HTMLElement, result: EmbedResult, h: LivePr
     const a = document.createElement("a");
     a.className = "embed-file";
     a.textContent = `📎 ${result.name}`;
-    if (result.href.startsWith("/")) {
+    if (/^\/api\//.test(result.href)) {
       a.href = result.href;
       a.target = "_blank";
       a.rel = "noopener noreferrer";

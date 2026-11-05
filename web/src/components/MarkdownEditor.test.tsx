@@ -1,3 +1,5 @@
+import { undo } from "@codemirror/commands";
+import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createApiV1, createMockApi, FIXTURE_IDS } from "../api/v1";
@@ -141,5 +143,61 @@ describe("MarkdownEditor com o cliente v1 (CA1, CA9)", () => {
     container.querySelector(".cm-content")!.dispatchEvent(ev);
     expect(onPasteImage).toHaveBeenCalledWith(file);
     await vi.waitFor(() => expect(props.onChange).toHaveBeenCalledWith("acervo/nota.md", expect.stringContaining("![[colada.png]]")));
+  });
+});
+
+describe("MarkdownEditor: integração (achados do ED-T04)", () => {
+  it("alternar para a leitura e voltar preserva o histórico de desfazer", async () => {
+    const { container, act, rerender, props } = await setup("original");
+    let v = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+    v.dispatch({ changes: { from: 8, insert: " editado" } });
+    expect(v.state.doc.toString()).toBe("original editado");
+    await rerender(<MarkdownEditor {...props} doc={doc("original editado")} />);
+    await act(async () => void key(container.querySelector(".cm-content")!, "e", { ctrlKey: true }));
+    await act(async () => void key(container.querySelector("article.md-preview")!, "e", { ctrlKey: true }));
+    v = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+    expect(v.state.doc.toString()).toBe("original editado");
+    undo(v);
+    expect(v.state.doc.toString()).toBe("original");
+  });
+
+  it("Ctrl+clique no modo fonte segue o link com a seção", async () => {
+    const { container, act, props } = await setup("[[Outra#Seção 2]]");
+    await act(async () => fire(radio(container, "Fonte"), "click"));
+    const spy = vi.spyOn(EditorView.prototype, "posAtCoords").mockReturnValue(3);
+    fire(container.querySelector(".cm-content")!, "mousedown", { ctrlKey: true });
+    spy.mockRestore();
+    await vi.waitFor(() => expect(props.onOpenLink).toHaveBeenCalledWith("Outra", "Seção 2"));
+  });
+
+  it("Ctrl+clique no modo fonte em nota inexistente chama onCreateFromLink", async () => {
+    const mock = createMockApi();
+    const apiV1 = createApiV1({ fetch: mock.fetch, sessionUrl: null });
+    const onCreateFromLink = vi.fn();
+    const { container, act } = await setup("[[nota-inexistente]]", { apiV1, libraryId: FIXTURE_IDS.secondBrain, onCreateFromLink });
+    await act(async () => fire(radio(container, "Fonte"), "click"));
+    const spy = vi.spyOn(EditorView.prototype, "posAtCoords").mockReturnValue(3);
+    fire(container.querySelector(".cm-content")!, "mousedown", { ctrlKey: true });
+    spy.mockRestore();
+    await vi.waitFor(() => expect(onCreateFromLink).toHaveBeenCalledWith("nota-inexistente"));
+  });
+
+  it("jumpSection rola o cursor até o cabeçalho cujo slug bate", async () => {
+    const content = "# Topo\ntexto\n## Seção 2\nmais";
+    const { container, rerender, props } = await setup(content);
+    await rerender(<MarkdownEditor {...props} jumpSection={{ section: "secao-2", nonce: 1 }} />);
+    const v = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+    expect(v.state.doc.lineAt(v.state.selection.main.head).number).toBe(3);
+  });
+
+  it("jumpSection na leitura rola até o título renderizado", async () => {
+    const content = "# Topo\n\n## Seção 2\n\nmais";
+    const { container, rerender, props, act } = await setup(content);
+    await act(async () => fire(radio(container, "Leitura"), "click"));
+    const h2 = container.querySelector("article.md-preview h2")!;
+    const scroll = vi.fn();
+    (h2 as HTMLElement).scrollIntoView = scroll;
+    await rerender(<MarkdownEditor {...props} jumpSection={{ section: "Seção 2", nonce: 1 }} />);
+    expect(scroll).toHaveBeenCalled();
   });
 });
