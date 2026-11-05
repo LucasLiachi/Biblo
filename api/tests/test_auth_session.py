@@ -81,14 +81,18 @@ async def test_limit_is_per_ip(client: httpx.AsyncClient) -> None:
         assert (await _login(other, settings.SESSION_TOKEN)).status_code == 204
 
 
-async def test_global_limit_caps_attempts_from_many_ips() -> None:
-    """X-Forwarded-For é confiado pelo uvicorn (--forwarded-allow-ips *): o teto global segura a troca de IP."""
-    statuses = []
-    for i in range(auth_session.MAX_ATTEMPTS_GLOBAL + 1):
+async def test_no_global_cap_so_other_ips_never_lock_out_the_human() -> None:
+    """Sem teto global: o IP real só vem do biblo_web (FORWARDED_ALLOW_IPS=172.31.61.10), então trocar de IP não é barato
+    e um teto global só serviria para outro programa bloquear o login do humano."""
+    assert not hasattr(auth_session, "MAX_ATTEMPTS_GLOBAL")
+    for i in range(40):
         transport = httpx.ASGITransport(app=app, client=(f"10.1.{i // 250}.{i % 250}", 1))
         async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
-            statuses.append((await _login(c, "errado")).status_code)
-    assert statuses[:-1] == [401] * auth_session.MAX_ATTEMPTS_GLOBAL and statuses[-1] == 429
+            for _ in range(auth_session.MAX_ATTEMPTS_PER_IP):
+                assert (await _login(c, "errado")).status_code == 401
+    human = httpx.ASGITransport(app=app, client=("172.31.61.128", 1))  # gateway da biblo_net (1º IP do ip_range)
+    async with httpx.AsyncClient(transport=human, base_url="http://localhost") as c:
+        assert (await _login(c, settings.SESSION_TOKEN, **ORIGIN)).status_code == 204
 
 
 async def test_window_expires(client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -101,15 +105,30 @@ async def test_window_expires(client: httpx.AsyncClient, monkeypatch: pytest.Mon
     assert (await _login(client, settings.SESSION_TOKEN)).status_code == 204
 
 
-@pytest.mark.parametrize("origin", ["http://localhost:6110", "http://127.0.0.1:6110"])
-async def test_login_from_the_web_origin_6110_is_accepted(client: httpx.AsyncClient, origin: str) -> None:
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://localhost:6110",
+        "http://127.0.0.1:6110",
+        # Biblo embutido no Athena pelo labframe (porta 6122, ../labframe/Caddyfile): a Origin chega como veio.
+        "http://localhost:6122",
+        "http://127.0.0.1:6122",
+    ],
+)
+async def test_login_from_the_web_origin_is_accepted(client: httpx.AsyncClient, origin: str) -> None:
     res = await _login(client, settings.SESSION_TOKEN, Origin=origin, **{"Sec-Fetch-Site": "same-origin"})
     assert res.status_code == 204 and res.headers["set-cookie"].startswith("biblo_session=")
 
 
 @pytest.mark.parametrize(
     "headers",
-    [{"Origin": "http://evil.example"}, {"Sec-Fetch-Site": "cross-site"}, {"Origin": "null"}],
+    [
+        {"Origin": "http://evil.example"},
+        {"Origin": "http://localhost:6104"},  # o próprio Athena não fala com a API do Biblo
+        {"Origin": "http://localhost:6123"},  # outra ferramenta do labframe
+        {"Sec-Fetch-Site": "cross-site"},
+        {"Origin": "null"},
+    ],
 )
 async def test_cross_site_login_is_403(client: httpx.AsyncClient, headers: dict[str, str]) -> None:
     res = await _login(client, settings.SESSION_TOKEN, **headers)

@@ -4,8 +4,13 @@ Antes, ``GET /api/session`` entregava o cookie a qualquer programa da máquina o
 - o humano cola o ``SESSION_TOKEN`` (do ``.env``) uma vez; ``POST /api/session`` confere em tempo constante;
 - o cookie ``biblo_session`` leva uma **sessão assinada**, não o token: ``v1.<expira>.<nonce>.<hmac>``, com
   HMAC-SHA256 cuja chave deriva do ``SESSION_TOKEN`` (trocar o token derruba todas as sessões);
-- tentativas são limitadas por IP e, como o uvicorn confia em ``X-Forwarded-For`` (``--forwarded-allow-ips *``), também
-  por um teto global;
+- tentativas são limitadas por IP. O uvicorn só aceita ``X-Forwarded-For`` vindo do ``biblo_web`` (``--proxy-headers`` com
+  ``FORWARDED_ALLOW_IPS=172.31.61.10``, ver ``docker-compose.yml``), então o IP não é escolhido pelo cliente. Não há teto
+  global: com o IP confiável, ele deixaria qualquer container da ``ailab_net`` bloquear o login do humano.
+  Limitação residual aceita (lab local): o limite por IP ainda permite travar o humano por até 60 s a quem divide o
+  IP dele: (a) qualquer programa do host que use a 6110 chega pelo gateway da ``biblo_net``, o mesmo IP do navegador;
+  (b) qualquer container da ``ailab_net`` que chame ``ailab_labframe:6122`` divide o IP do labframe com quem usa o
+  Biblo dentro do Athena;
 - ``DELETE /api/session`` apaga o cookie e revoga o nonce em memória (vale até o fim do processo; depois de reiniciar,
   um cookie copiado continua válido até expirar: limitação aceita para um lab local).
 
@@ -31,8 +36,8 @@ COOKIE_PATH = "/api"
 SESSION_TTL_SECONDS = 7 * 24 * 3600
 VERSION = "v1"
 
+# Só por IP (sem teto global: ver docstring do módulo). 5/min contra um token de >= 32 caracteres basta.
 MAX_ATTEMPTS_PER_IP = 5
-MAX_ATTEMPTS_GLOBAL = 30
 WINDOW_SECONDS = 60.0
 
 
@@ -100,7 +105,6 @@ def is_human_request(request: Request) -> bool:
 # ── Limite de tentativas ──────────────────────────────────────────────────────────────────────────────────
 
 _per_ip: dict[str, deque[float]] = {}
-_global: deque[float] = deque()
 
 
 def _prune(window: deque[float], now: float) -> None:
@@ -115,18 +119,14 @@ def register_attempt(ip: str) -> int | None:
         _prune(_per_ip[key], now)
         if not _per_ip[key]:
             del _per_ip[key]
-    _prune(_global, now)
     window = _per_ip.setdefault(ip, deque())
-    for full, limit in ((window, MAX_ATTEMPTS_PER_IP), (_global, MAX_ATTEMPTS_GLOBAL)):
-        if len(full) >= limit:
-            return max(1, math.ceil(full[0] + WINDOW_SECONDS - now))
+    if len(window) >= MAX_ATTEMPTS_PER_IP:
+        return max(1, math.ceil(window[0] + WINDOW_SECONDS - now))
     window.append(now)
-    _global.append(now)
     return None
 
 
 def reset_state() -> None:
     """Zera limites e revogações (testes)."""
     _per_ip.clear()
-    _global.clear()
     _revoked.clear()

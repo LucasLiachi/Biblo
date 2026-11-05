@@ -98,7 +98,7 @@ async def session_status(request: Request) -> dict[str, bool]:
 async def login(body: SessionLogin, request: Request) -> Response:
     """Login do humano: confere o SESSION_TOKEN colado na tela e grava o cookie de sessão assinada.
 
-    Limite de tentativas por IP (e global) antes de comparar, para o 429 não revelar se o token confere.
+    Limite de tentativas por IP antes de comparar, para o 429 não revelar se o token confere.
     """
     if _cross_site(request):  # o SecurityMiddleware já barra; repetido aqui porque esta rota emite a sessão
         return Response(status_code=403)

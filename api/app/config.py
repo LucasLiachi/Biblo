@@ -43,10 +43,13 @@ class Settings(BaseSettings):
 
     # Origens e hosts aceitos (anti-CSRF e anti-DNS-rebinding).
     ALLOWED_HOSTS: list[str] = ["localhost", "127.0.0.1", "biblo_api"]
-    # 6110: web do compose (nginx); 2010: Vite em dev (web/vite.config.ts), com proxy /api.
+    # 6110: web do compose (nginx); 6122: o mesmo web embutido no Athena pelo labframe (../labframe/Caddyfile, que
+    # repassa a Origin como veio); 2010: Vite em dev (web/vite.config.ts), com proxy /api.
     ALLOWED_ORIGINS: list[str] = [
         "http://localhost:6110",
         "http://127.0.0.1:6110",
+        "http://localhost:6122",
+        "http://127.0.0.1:6122",
         "http://localhost:2010",
         "http://127.0.0.1:2010",
     ]
@@ -67,6 +70,7 @@ class Settings(BaseSettings):
     def require_session_token(self) -> "Settings":
         """O token de login do humano é obrigatório e forte fora de teste (nada de gerar um aleatório em silêncio)."""
         token = self.SESSION_TOKEN.strip()
+        self.SESSION_TOKEN = token  # o login compara exatamente o valor que passou na validação
         if self.BIBLO_ENV == "test":
             if not token:
                 self.SESSION_TOKEN = secrets.token_urlsafe(32)
