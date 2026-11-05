@@ -6,6 +6,8 @@ import {
   type ApiV1,
   type Backlink,
   type Id,
+  ConflictError,
+  ValidationError,
   type Mention,
   type Note,
 } from "../../api/v1";
@@ -26,20 +28,56 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** Caracteres que quebram a sintaxe de wikilink (`[[alvo|alias#âncora]]`). */
+const INVALID_WIKILINK_CHARS = /[\[\]|#\n\r]/;
+
+export function isValidWikilinkTitle(title: string): boolean {
+  const t = title.trim();
+  return t.length > 0 && !INVALID_WIKILINK_CHARS.test(t);
+}
+
+/** Trechos onde NÃO se deve linkar: código, links, URLs e wikilinks existentes. */
+const PROTECTED_RE = new RegExp(
+  [
+    "^(?:```|~~~)[^\\n]*\\n[\\s\\S]*?(?:^(?:```|~~~)[^\\n]*$|(?![\\s\\S]))", // bloco cercado
+    "`+[^`\\n]*`+", // código inline
+    "!?\\[\\[[^\\]]*\\]\\]", // wikilink / embed
+    "!?\\[[^\\]]*\\]\\([^)]*\\)", // link markdown
+    "\\[[^\\]]*\\]\\[[^\\]]*\\]", // link por referência
+    "<[a-z][^>\\s]*>", // autolink <...>
+    "(?:https?|ftp)://[^\\s)>\\]]+", // URL nua
+  ].join("|"),
+  "gim",
+);
+
 /**
- * Converte a primeira ocorrência fora de wikilink de `targetTitle` em `[[targetTitle]]`
- * (ou `[[targetTitle|textoOriginal]]` se a caixa diferir).
+ * Converte a primeira ocorrência editável de `targetTitle` em `[[targetTitle]]`
+ * (ou `[[targetTitle|textoOriginal]]` se a caixa diferir). Ignora código, links e wikilinks.
+ * Devolve o corpo idêntico se não houver ocorrência editável ou se o título não puder virar wikilink.
  */
 export function linkMentionInBody(body: string, targetTitle: string): string {
   const title = targetTitle.trim();
-  if (!title) return body;
-  const re = new RegExp(`(!?\\[\\[[^\\]]*\\]\\])|(${escapeRegExp(title)})`, "gi");
-  let replaced = false;
-  return body.replace(re, (full, existingLink: string | undefined, matchedMention: string | undefined) => {
-    if (existingLink || replaced || !matchedMention) return full;
-    replaced = true;
-    return matchedMention === title ? `[[${title}]]` : `[[${title}|${matchedMention}]]`;
-  });
+  if (!isValidWikilinkTitle(title)) return body;
+  const word = new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(title)}(?![\\p{L}\\p{N}_])`, "iu");
+
+  let out = "";
+  let last = 0;
+  let done = false;
+  const consumeFree = (text: string) => {
+    if (done) return text;
+    const m = word.exec(text);
+    if (!m) return text;
+    done = true;
+    const found = m[0];
+    const link = found === title ? `[[${title}]]` : `[[${title}|${found}]]`;
+    return text.slice(0, m.index) + link + text.slice(m.index + found.length);
+  };
+  for (const m of body.matchAll(PROTECTED_RE)) {
+    out += consumeFree(body.slice(last, m.index)) + m[0];
+    last = m.index! + m[0].length;
+  }
+  out += consumeFree(body.slice(last));
+  return out;
 }
 
 export function BacklinksPanel({
@@ -98,9 +136,17 @@ export function BacklinksPanel({
     setLinkingNoteId(mention.note.id);
     setError(null);
     try {
-      const titleToLink = targetTitle || (await api.notes.get(noteId)).title;
+      const titleToLink = (targetTitle || (await api.notes.get(noteId)).title).trim();
+      if (!isValidWikilinkTitle(titleToLink)) {
+        setError("O título desta nota tem caracteres inválidos para wikilink (], [, | ou #); renomeie antes de linkar.");
+        return;
+      }
       const sourceNote = await api.notes.get(mention.note.id);
       const updatedBody = linkMentionInBody(sourceNote.body, titleToLink);
+      if (updatedBody === sourceNote.body) {
+        setError(`Não há menção editável em "${sourceNote.title}" (só aparece em código ou em links existentes).`);
+        return;
+      }
       const saved = await api.notes.update(
         sourceNote.id,
         { body: updatedBody },
@@ -110,7 +156,14 @@ export function BacklinksPanel({
       await loadData();
       onLinked?.(saved);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Não foi possível criar o link.");
+      if (err instanceof ConflictError) {
+        await loadData();
+        setError(`A nota "${mention.note.title}" mudou ou está arquivada. A lista foi atualizada; tente linkar de novo.`);
+      } else if (err instanceof ValidationError) {
+        setError(`Dados inválidos: ${err.fields.map((f) => f.message).join("; ") || err.message}`);
+      } else {
+        setError(err instanceof Error ? err.message : "Não foi possível criar o link.");
+      }
     } finally {
       setLinkingNoteId(null);
     }
@@ -344,3 +397,4 @@ export function BacklinksPanel({
     </aside>
   );
 }
+
