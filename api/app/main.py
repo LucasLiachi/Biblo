@@ -11,8 +11,11 @@ from app.config import settings
 from app.middlewares.security import SESSION_COOKIE, SecurityMiddleware
 from app.routers.chat import router as chat_router
 from app.routers.files import router as files_router
+from app.routers.folders import router as folders_router
 from app.routers.index_routes import router as index_router
+from app.routers.libraries import router as libraries_router
 from app.routers.mcp_routes import router as mcp_router
+from app.routers.notes import router as notes_router
 from app.routers.search import router as search_router
 from app.routers.settings import router as settings_router
 from app.services import llm_settings
@@ -94,3 +97,6 @@ app.include_router(chat_router)
 app.include_router(settings_router)
 app.include_router(index_router)
 app.include_router(mcp_router)
+app.include_router(notes_router)
+app.include_router(folders_router)
+app.include_router(libraries_router)
