@@ -1,4 +1,4 @@
-import { errorFromResponse, PayloadTooLargeError, UnauthorizedError } from "./errors";
+import { ApiV1Error, errorFromResponse, PayloadTooLargeError, UnauthorizedError } from "./errors";
 import { ifMatch } from "./helpers";
 import {
   MAX_ATTACHMENT_BYTES,
@@ -48,9 +48,90 @@ export interface ApiV1Options {
   baseUrl?: string;
   /** fetch injetável (testes usam `createMockApi().fetch`). Padrão: `globalThis.fetch` no momento da chamada. */
   fetch?: typeof fetch;
-  /** Endpoint que abre a sessão humana (cookie HttpOnly). `null` desliga (ex.: cliente com token). */
+  /**
+   * Endpoint da sessão humana (cookie HttpOnly gravado pelo login). Antes da primeira chamada o cliente confere
+   * `GET` nele; `null` desliga (ex.: cliente com token de API).
+   */
   sessionUrl?: string | null;
+  /**
+   * Chamado quando a sessão humana falta ou caiu (sessão não autenticada ou 401 de uma rota). Padrão:
+   * `signalNeedsLogin()`, que dispara o evento global `biblo:needs-login` (o `useSession` escuta).
+   */
+  onNeedsLogin?: () => void;
 }
+
+/** Evento global (em `window`) que avisa as telas de que é preciso fazer login de novo. */
+export const NEEDS_LOGIN_EVENT = "biblo:needs-login";
+
+/** Avisa as telas de que é preciso fazer login (qualquer cliente, antigo ou v1, chama isto num 401). */
+export function signalNeedsLogin(): void {
+  if (typeof globalThis.dispatchEvent === "function") globalThis.dispatchEvent(new Event(NEEDS_LOGIN_EVENT));
+}
+
+/** 429 no login: `retryAfter` em segundos (do cabeçalho `Retry-After`), ou `null` se ele não veio. */
+export class TooManyRequestsError extends ApiV1Error {
+  constructor(
+    message: string,
+    public readonly retryAfter: number | null,
+    detail?: unknown,
+  ) {
+    super(429, message, detail);
+  }
+}
+
+/** `Retry-After` em segundos: aceita número de segundos ou data HTTP. */
+export function parseRetryAfter(value: string | null): number | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  const at = Date.parse(trimmed);
+  if (Number.isNaN(at)) return null;
+  return Math.max(0, Math.ceil((at - Date.now()) / 1000));
+}
+
+export interface SessionClientOptions {
+  /** Padrão `/api/session`. */
+  url?: string;
+  fetch?: typeof fetch;
+}
+
+/**
+ * Sessão humana. O token é colado uma vez na tela de login e enviado só no `login`; quem guarda a sessão é o
+ * cookie HttpOnly que a API grava (o JavaScript nunca o lê). Nada aqui guarda o token.
+ */
+export function createSessionClient(options: SessionClientOptions = {}) {
+  const url = options.url ?? "/api/session";
+  const doFetch: typeof fetch = (input, init) => (options.fetch ?? globalThis.fetch)(input, init);
+
+  return {
+    /** `GET`: a sessão está aberta? Erros de rede/servidor sobem (não significam "precisa login"). */
+    async check(): Promise<boolean> {
+      const res = await doFetch(url, { method: "GET", credentials: "same-origin" });
+      if (!res.ok) throw await errorFromResponse(res);
+      return Boolean(((await res.json()) as { authenticated?: unknown }).authenticated);
+    },
+    /** `POST {token}`: 204 abre a sessão. 401 → `UnauthorizedError`, 429 → `TooManyRequestsError`. */
+    async login(token: string): Promise<void> {
+      const res = await doFetch(url, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token }),
+      });
+      if (res.ok) return;
+      const err = await errorFromResponse(res);
+      if (res.status === 429) throw new TooManyRequestsError(err.message, parseRetryAfter(res.headers.get("Retry-After")), err.detail);
+      throw err;
+    },
+    /** `DELETE`: sair. */
+    async logout(): Promise<void> {
+      const res = await doFetch(url, { method: "DELETE", credentials: "same-origin" });
+      if (!res.ok && res.status !== 401) throw await errorFromResponse(res);
+    },
+  };
+}
+
+export type SessionClient = ReturnType<typeof createSessionClient>;
 
 export interface CallOptions {
   signal?: AbortSignal;
@@ -97,13 +178,19 @@ export function createApiV1(options: ApiV1Options = {}) {
   const base = (options.baseUrl ?? "/api/v1").replace(/\/$/, "");
   const sessionUrl = options.sessionUrl === undefined ? "/api/session" : options.sessionUrl;
   const doFetch: typeof fetch = (input, init) => (options.fetch ?? globalThis.fetch)(input, init);
+  const onNeedsLogin = options.onNeedsLogin ?? signalNeedsLogin;
+  const sessionClient = createSessionClient({ url: sessionUrl ?? undefined, fetch: doFetch });
   let session: Promise<void> | null = null;
 
-  function ensureSession(force = false): Promise<void> {
+  /** Confere a sessão uma vez; sem sessão, avisa "precisa login" e não chama a rota. */
+  function ensureSession(): Promise<void> {
     if (!sessionUrl) return Promise.resolve();
-    if (!session || force) {
-      session = doFetch(sessionUrl, { credentials: "same-origin" }).then((res) => {
-        if (!res.ok) throw new UnauthorizedError("Não foi possível abrir a sessão local.");
+    if (!session) {
+      session = sessionClient.check().then((ok) => {
+        if (!ok) {
+          onNeedsLogin();
+          throw new UnauthorizedError("Faça login para continuar.");
+        }
       });
       session.catch(() => (session = null));
     }
@@ -130,10 +217,11 @@ export function createApiV1(options: ApiV1Options = {}) {
     const url = `${base}${path}${toQuery(spec.query)}`;
 
     await ensureSession();
-    let res = await doFetch(url, init);
+    const res = await doFetch(url, init);
     if (res.status === 401 && sessionUrl) {
-      await ensureSession(true);
-      res = await doFetch(url, init);
+      // Expirou (7 dias) ou saiu: o cookie não se renova sozinho, então volta para a tela de login.
+      session = null;
+      onNeedsLogin();
     }
     if (!res.ok) throw await errorFromResponse(res, spec.revision ?? null);
     return res;
@@ -150,6 +238,9 @@ export function createApiV1(options: ApiV1Options = {}) {
     json<T>(path, { method: "POST", json: body, revision });
 
   return {
+    /** Sessão humana (login com o token, conferir, sair). */
+    session: sessionClient,
+
     notes: {
       list: (query: NoteListQuery = {}, opts: CallOptions = {}) =>
         json<Page<NoteSummary>>("/notes", { query: { ...query }, signal: opts.signal }),
@@ -161,7 +252,7 @@ export function createApiV1(options: ApiV1Options = {}) {
       /** DELETE = arquivar (K4). Apagar de vez não existe na interface. */
       archive: (id: Id, revision: number) => json<Note>(`/notes/${seg(id)}`, { method: "DELETE", revision }),
       /** Volta a nota arquivada para `ativa` (revisão `manual`). 409 se ela não estiver arquivada. */
-      unarchive: (id: Id, revision: number) => json<Note>(`/notes/${seg(id)}/unarchive`, { method: "POST", revision }),
+      unarchive: (id: Id, revision: number) => json<Note>(`/notes/${seg(id)}/unarchive`, { method: "POST", json: {}, revision }),
       move: (id: Id, input: { folder_id: Id | null }, revision: number) =>
         post<Note>(`/notes/${seg(id)}/move`, input, revision),
       /** Use `dry_run: true` para o diálogo mostrar a contagem antes de confirmar. */
@@ -178,7 +269,7 @@ export function createApiV1(options: ApiV1Options = {}) {
         json<NoteDiff>(`/notes/${seg(noteId)}/diff`, { query: { from, to }, signal: opts.signal }),
       /** Cria uma revisão `restauracao` (nunca reescreve o histórico). */
       restore: (noteId: Id, revisionId: Id, revision: number) =>
-        json<Note>(`/notes/${seg(noteId)}/restore/${seg(revisionId)}`, { method: "POST", revision }),
+        json<Note>(`/notes/${seg(noteId)}/restore/${seg(revisionId)}`, { method: "POST", json: {}, revision }),
     },
 
     folders: {
