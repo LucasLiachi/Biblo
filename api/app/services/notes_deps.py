@@ -1,28 +1,20 @@
 """Dependências das rotas v1 de notas, revisões, pastas e bibliotecas (KB-T03).
 
-Ponto único de troca da autenticação: hoje as duas dependências usam a sessão local do Biblo (`verify_session_token`).
-Na integração (KB-INT), `require_human_session` passa a ser a sessão humana do KB-T02 e `require_read` o
-`require_scope("ler")` (que também aceita a sessão humana). Só este arquivo muda.
+Ponto único de troca da autenticação. Na integração (KB-INT), as duas dependências passaram a ser as do KB-T02:
+`require_human_session` (escritas do editor, só a sessão humana) e `require_read` = `require_scope("ler", "escrever")`
+(leituras: sessão humana ou token de serviço com escopo de leitura).
 """
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import asyncpg
-from fastapi import HTTPException, Request, Security, status
+from fastapi import HTTPException, status
 
 from app import db
-from app.middlewares.security import X_BIBLO_TOKEN_HEADER, verify_session_token
+from app.middlewares.access import require_human_session, require_read
 
-
-async def require_human_session(request: Request, token: str | None = Security(X_BIBLO_TOKEN_HEADER)) -> None:
-    """Escritas do editor (sessão humana). TODO(KB-INT): trocar pela `require_human_session` do KB-T02."""
-    await verify_session_token(request, token)
-
-
-async def require_read(request: Request, token: str | None = Security(X_BIBLO_TOKEN_HEADER)) -> None:
-    """Leituras (sessão humana ou token `ler`). TODO(KB-INT): trocar por `require_scope("ler")` do KB-T02."""
-    await verify_session_token(request, token)
+__all__ = ["get_pool", "require_human_session", "require_read", "transaction"]
 
 
 def get_pool() -> asyncpg.Pool:
