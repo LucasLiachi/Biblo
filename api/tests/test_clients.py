@@ -22,8 +22,8 @@ from fastapi import APIRouter, Depends
 from app import db
 from app.config import settings
 from app.main import app
-from app.middlewares.access import Principal, require_human_session, require_scope
-from app.services import auth
+from app.middlewares.access import Principal, require_human_session, require_read, require_scope
+from app.services import auth, auth_session
 
 pytestmark = pytest.mark.skipif(os.environ.get("BIBLO_TEST_DB") != "1", reason="defina BIBLO_TEST_DB=1 com Postgres acessível")
 
@@ -40,8 +40,8 @@ def _who(p: Principal) -> dict[str, object]:
     return {"kind": p.kind, "actor": p.actor, "client_id": str(p.client_id) if p.client_id else None}
 
 
-@_probe.get("/notas")
-async def _ler(p: Principal = Depends(require_scope("ler"))) -> dict[str, object]:
+@_probe.get("/notas")  # leitura: ler ou escrever (decisão do planner); publicar não lê sozinho
+async def _ler(p: Principal = Depends(require_read)) -> dict[str, object]:
     return _who(p)
 
 
@@ -124,6 +124,11 @@ async def pool(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[asyncpg.Pool]:
         await admin.close()
 
 
+@pytest.fixture(autouse=True)
+def _fresh_limits() -> None:
+    auth.reset_limits()
+
+
 @pytest.fixture
 async def client(pool: asyncpg.Pool) -> AsyncIterator[httpx.AsyncClient]:
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as c:
@@ -170,7 +175,7 @@ async def test_ca6_publicar_creates_and_delivers_but_cannot_delete_move_archive_
 
 async def test_ca6_escrever_and_combined_scopes(client: httpx.AsyncClient) -> None:
     w = _bearer((await _create(client, "editor", ["escrever"]))["token"])
-    for probe in ("criar", "arquivar", "mover", "pastas"):
+    for probe in ("ler", "criar", "arquivar", "mover", "pastas"):
         assert (await _call(client, probe, w)).status_code == 200, probe
     assert (await _call(client, "entregar", w)).status_code == 403  # entrega é do produtor (publicar)
     both = _bearer((await _create(client, "vegapunk", ["ler", "publicar"]))["token"])
@@ -347,3 +352,48 @@ async def test_plain_token_never_persists_nor_appears_in_logs(
         assert fragment not in dump
         assert fragment not in caplog.text
     assert stored_hash.startswith("$argon2id$") and auth.verify_token(stored_hash, token)
+
+
+# ── Revisão do KB-T02: limite de negações, auditoria agregada, rotas legadas ──────────────────────────────
+
+
+def _from(ip: str) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=(ip, 1)), base_url="http://localhost")
+
+
+async def test_bearer_denials_are_rate_limited_per_ip(client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(auth, "MAX_DENIALS_PER_IP", 3)
+    good = _bearer((await _create(client, "athena", ["ler"]))["token"])
+    async with _from("10.9.0.1") as attacker:
+        for _ in range(3):
+            assert (await _call(attacker, "ler", _bearer(auth.generate_token().token))).status_code == 401
+        res = await _call(attacker, "ler", good)  # nem o token certo passa enquanto a janela não vence
+        assert res.status_code == 429 and int(res.headers["retry-after"]) >= 1
+    async with _from("10.9.0.2") as other:
+        assert (await _call(other, "ler", good)).status_code == 200
+
+
+async def test_successful_bearer_uses_do_not_count_as_denials(client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(auth, "MAX_DENIALS_PER_IP", 2)
+    good = _bearer((await _create(client, "athena", ["ler"]))["token"])
+    for _ in range(5):
+        assert (await _call(client, "ler", good)).status_code == 200
+
+
+async def test_unknown_token_audit_is_aggregated_per_ip_and_minute(client: httpx.AsyncClient, pool: asyncpg.Pool) -> None:
+    async with _from("10.9.1.1") as a, _from("10.9.1.2") as b:
+        for _ in range(4):
+            await _call(a, "ler", _bearer(auth.generate_token().token))
+        await _call(b, "ler", _bearer(auth.generate_token().token))
+    rows = [r for r in await _audit(pool) if json.loads(r["details"]).get("motivo") == "token_desconhecido"]
+    assert [json.loads(r["details"])["ip"] for r in rows] == ["10.9.1.1", "10.9.1.2"]
+
+
+async def test_legacy_routes_answer_403_to_service_tokens_even_with_a_session_cookie(client: httpx.AsyncClient) -> None:
+    c = await _create(client, "tudo", ["ler", "publicar", "escrever"])
+    h = _bearer(c["token"])
+    assert (await client.get("/api/files/tree", headers=h)).status_code == 403
+    assert (await client.get("/api/search?q=x", headers=h)).status_code == 403
+    client.cookies.set("biblo_session", auth_session.issue())
+    assert (await client.get("/api/files/tree", headers=h)).status_code == 403  # Bearer não soma com o cookie
+    assert (await client.get("/api/files/tree", headers=_bearer(auth.generate_token().token))).status_code == 401

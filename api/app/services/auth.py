@@ -13,9 +13,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import secrets
+import time
 import uuid
+from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
@@ -35,6 +38,12 @@ _hasher = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1)
 DUMMY_HASH = _hasher.hash(secrets.token_urlsafe(32))
 
 LAST_USED_GRACE_SECONDS = 30
+
+# Negações de token de serviço (401) por IP numa janela deslizante: acima disso, 429 sem nem verificar o token.
+MAX_DENIALS_PER_IP = 30
+DENIAL_WINDOW_SECONDS = 60.0
+# Auditoria de token desconhecido: no máximo uma linha por IP nesta janela (o resto só conta, não grava).
+UNKNOWN_AUDIT_WINDOW_SECONDS = 60.0
 
 
 @dataclass(frozen=True)
@@ -135,6 +144,55 @@ async def drain_background() -> None:
         await asyncio.gather(*list(_background), return_exceptions=True)
 
 
+# ── Limite de negações por IP ─────────────────────────────────────────────────────────────────────────────
+
+_denials: dict[str, deque[float]] = {}
+_unknown_audited: dict[str, float] = {}
+
+
+def _clock() -> float:
+    return time.monotonic()
+
+
+def _window(ip: str, now: float) -> deque[float]:
+    for key in list(_denials):
+        w = _denials[key]
+        while w and w[0] <= now - DENIAL_WINDOW_SECONDS:
+            w.popleft()
+        if not w:
+            del _denials[key]
+    return _denials.setdefault(ip, deque())
+
+
+def denial_retry_after(ip: str) -> int | None:
+    """Segundos de espera se o IP estourou o limite de negações; None se ainda pode tentar."""
+    now = _clock()
+    w = _window(ip, now)
+    if len(w) >= MAX_DENIALS_PER_IP:
+        return max(1, math.ceil(w[0] + DENIAL_WINDOW_SECONDS - now))
+    return None
+
+
+def register_denial(ip: str) -> None:
+    _window(ip, _clock()).append(_clock())
+
+
+def _should_audit_unknown(ip: str) -> bool:
+    now = _clock()
+    for key in [k for k, t in _unknown_audited.items() if t <= now - UNKNOWN_AUDIT_WINDOW_SECONDS]:
+        del _unknown_audited[key]
+    if ip in _unknown_audited:
+        return False
+    _unknown_audited[ip] = now
+    return True
+
+
+def reset_limits() -> None:
+    """Zera limites e agregação (testes)."""
+    _denials.clear()
+    _unknown_audited.clear()
+
+
 # ── Auditoria (biblo.audit_log é só acréscimo) ────────────────────────────────────────────────────────────
 
 
@@ -166,10 +224,22 @@ def client_actor(name: str) -> str:
 
 
 async def audit_denied(
-    pool: asyncpg.Pool, *, client: ServiceClient | None, reason: str, method: str, path: str, required: list[str] | None = None
+    pool: asyncpg.Pool,
+    *,
+    client: ServiceClient | None,
+    reason: str,
+    method: str,
+    path: str,
+    ip: str,
+    required: list[str] | None = None,
 ) -> None:
-    """Registra um uso negado sem deixar a falha da auditoria virar 500 (a resposta continua 401/403)."""
-    details: dict[str, Any] = {"motivo": reason, "metodo": method, "rota": path}
+    """Registra um uso negado sem deixar a falha da auditoria virar 500 (a resposta continua 401/403).
+
+    Token desconhecido (sem cliente) grava no máximo uma linha por IP por minuto: ruído não enche o audit_log.
+    """
+    if client is None and not _should_audit_unknown(ip):
+        return
+    details: dict[str, Any] = {"motivo": reason, "metodo": method, "rota": path, "ip": ip}
     if required is not None:
         details["exigido"] = required
     try:

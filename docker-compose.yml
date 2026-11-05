@@ -5,7 +5,13 @@
 name: biblo
 
 networks:
-  biblo_net: {}
+  biblo_net:
+    # Sub-rede fixa para a API confiar em X-Forwarded-For só do biblo_web (FORWARDED_ALLOW_IPS abaixo); conferida
+    # livre contra as redes da máquina em 2026-11-04. Rede já criada com outra sub-rede: `docker compose down`
+    # (sem -v) antes do próximo `up`.
+    ipam:
+      config:
+        - subnet: 172.31.61.0/24
   ailab_net:
     external: true  # acesso ao LiteLLM/Langfuse do AILab (crie com: docker network create ailab_net)
 
@@ -28,6 +34,10 @@ x-api-env: &api-env
   MAX_CHUNKS_PER_DOC: ${MAX_CHUNKS_PER_DOC:-100}
   RAG_MAX_CONTEXT_TOKENS: ${RAG_MAX_CONTEXT_TOKENS:-4000}
   WATCHER_MODE: ${WATCHER_MODE:-auto}
+  # Login do humano (POST /api/session) e X-Biblo-Token de scripts. Sem valor, o compose nem sobe.
+  SESSION_TOKEN: ${SESSION_TOKEN:?defina SESSION_TOKEN no Biblo/.env (gere com openssl rand -base64 32)}
+  # Só o biblo_web (nginx) pode informar o IP real do navegador: o limite de tentativas usa esse IP.
+  FORWARDED_ALLOW_IPS: 172.31.61.10
 
 services:
   biblo_postgres:
@@ -75,7 +85,9 @@ services:
     container_name: biblo_web
     build: ./web
     restart: unless-stopped
-    networks: [biblo_net]
+    networks:
+      biblo_net:
+        ipv4_address: 172.31.61.10  # = FORWARDED_ALLOW_IPS da API
     ports:
       - "127.0.0.1:6110:8080"
     depends_on:

@@ -101,6 +101,12 @@ async def test_window_expires(client: httpx.AsyncClient, monkeypatch: pytest.Mon
     assert (await _login(client, settings.SESSION_TOKEN)).status_code == 204
 
 
+@pytest.mark.parametrize("origin", ["http://localhost:6110", "http://127.0.0.1:6110"])
+async def test_login_from_the_web_origin_6110_is_accepted(client: httpx.AsyncClient, origin: str) -> None:
+    res = await _login(client, settings.SESSION_TOKEN, Origin=origin, **{"Sec-Fetch-Site": "same-origin"})
+    assert res.status_code == 204 and res.headers["set-cookie"].startswith("biblo_session=")
+
+
 @pytest.mark.parametrize(
     "headers",
     [{"Origin": "http://evil.example"}, {"Sec-Fetch-Site": "cross-site"}, {"Origin": "null"}],

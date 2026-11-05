@@ -11,7 +11,8 @@ Credenciais aceitas:
 Regras:
 - Se vier ``Authorization``, ele decide sozinho (a sessão humana do mesmo cliente HTTP é ignorada): uma credencial de
   serviço explícita nunca herda o privilégio humano.
-- Escopos são explícitos, sem hierarquia: ``publicar`` não implica ``ler``. ``require_scope("a", "b")`` aceita qualquer
+- Escopos são explícitos, sem hierarquia: ``publicar`` não implica ``ler``. Rotas de leitura usam ``require_read``
+  (``ler`` ou ``escrever``). ``require_scope("a", "b")`` aceita qualquer
   um dos dois.
 - 401 sem credencial, com token desconhecido, segredo errado ou revogado; 403 com escopo insuficiente ou token de
   serviço numa rota só humana; 503 se o banco (onde estão os tokens) estiver fora.
@@ -64,8 +65,22 @@ def is_human_session(request: Request) -> bool:
     return human_session_check(request)
 
 
+def client_ip(request: Request) -> str:
+    """IP do cliente como o uvicorn o vê (X-Forwarded-For só é aceito do biblo_web: FORWARDED_ALLOW_IPS)."""
+    return request.client.host if request.client else "desconhecido"
+
+
 async def _service_principal(request: Request, token: str) -> tuple[Principal, auth.ServiceClient]:
+    ip = client_ip(request)
+    retry_after = auth.denial_retry_after(ip)
+    if retry_after is not None:  # antes de qualquer verificação: nem o token certo passa até a janela vencer
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Muitas credenciais recusadas deste endereço. Aguarde e tente de novo.",
+            headers={"Retry-After": str(retry_after)},
+        )
     if auth.parse_prefix(token) is None:  # nem tem a forma de um token: não vale uma ida ao banco
+        auth.register_denial(ip)
         raise _unauthorized("Token de serviço inválido.")
     pool = db.pool()
     if pool is None:
@@ -74,7 +89,8 @@ async def _service_principal(request: Request, token: str) -> tuple[Principal, a
         outcome = await auth.authenticate(conn, token)
     if outcome.reason is not None or outcome.client is None:
         reason = outcome.reason or "token_desconhecido"
-        await auth.audit_denied(pool, client=outcome.client, reason=reason, method=request.method, path=request.url.path)
+        auth.register_denial(ip)
+        await auth.audit_denied(pool, client=outcome.client, reason=reason, method=request.method, path=request.url.path, ip=ip)
         raise _unauthorized("Token de serviço revogado." if reason == "token_revogado" else "Token de serviço inválido.")
     client = outcome.client
     auth.schedule_last_used(pool, client.id)
@@ -99,11 +115,13 @@ async def require_human_session(
         _, client = await _service_principal(request, token)
         pool = db.pool()
         if pool is not None:
-            await auth.audit_denied(pool, client=client, reason="rota_humana", method=request.method, path=request.url.path)
+            await auth.audit_denied(
+                pool, client=client, reason="rota_humana", method=request.method, path=request.url.path, ip=client_ip(request)
+            )
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Esta rota exige a sessão humana do Biblo.")
     if is_human_session(request):
         return HUMAN
-    raise _unauthorized("Sessão local ausente ou inválida. Recarregue o Biblo.")
+    raise _unauthorized("Sessão local ausente ou inválida. Entre no Biblo com o token de sessão.")
 
 
 def require_scope(*scopes: str) -> Callable[..., Awaitable[Principal]]:
@@ -135,9 +153,15 @@ def require_scope(*scopes: str) -> Callable[..., Awaitable[Principal]]:
                     reason="escopo_insuficiente",
                     method=request.method,
                     path=request.url.path,
+                    ip=client_ip(request),
                     required=required,
                 )
             raise HTTPException(status.HTTP_403_FORBIDDEN, detail=f"Escopo insuficiente: exige {' ou '.join(required)}.")
         return principal
 
     return dependency
+
+
+#: Leitura (notas, árvore, busca, grafo): ``ler`` ou ``escrever`` (decisão do planner na revisão do KB-T02).
+#: ``publicar`` sozinho não lê: o Vegapunk recebe ``["ler", "publicar"]``. Use em KB-T03/T05/T06.
+require_read = require_scope("ler", "escrever")

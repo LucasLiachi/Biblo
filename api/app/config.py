@@ -1,10 +1,11 @@
 import secrets
 from pathlib import Path
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Placeholders publicados em documentação antiga; nunca aceitos como senha real.
+MIN_SESSION_TOKEN_LENGTH = 32
 KNOWN_INSECURE_PASSWORDS = {"biblo_secret_pass", "biblo_dev_pass", "postgres", "changeme"}
 
 
@@ -42,9 +43,15 @@ class Settings(BaseSettings):
 
     # Origens e hosts aceitos (anti-CSRF e anti-DNS-rebinding).
     ALLOWED_HOSTS: list[str] = ["localhost", "127.0.0.1", "biblo_api"]
-    ALLOWED_ORIGINS: list[str] = ["http://localhost:2010", "http://127.0.0.1:2010"]
+    # 6110: web do compose (nginx); 2010: Vite em dev (web/vite.config.ts), com proxy /api.
+    ALLOWED_ORIGINS: list[str] = [
+        "http://localhost:6110",
+        "http://127.0.0.1:6110",
+        "http://localhost:2010",
+        "http://127.0.0.1:2010",
+    ]
 
-    # Token local: cookie HttpOnly para o navegador, header X-Biblo-Token para scripts.
+    # Token de login do humano (POST /api/session) e header X-Biblo-Token para scripts. Obrigatório fora de teste.
     SESSION_TOKEN: str = ""
 
     @field_validator("DB_PASSWORD")
@@ -56,10 +63,20 @@ class Settings(BaseSettings):
             raise ValueError("DB_PASSWORD usa um placeholder público. Gere uma senha nova no .env")
         return v
 
-    @field_validator("SESSION_TOKEN")
-    @classmethod
-    def ensure_session_token(cls, v: str) -> str:
-        return v or secrets.token_urlsafe(32)
+    @model_validator(mode="after")
+    def require_session_token(self) -> "Settings":
+        """O token de login do humano é obrigatório e forte fora de teste (nada de gerar um aleatório em silêncio)."""
+        token = self.SESSION_TOKEN.strip()
+        if self.BIBLO_ENV == "test":
+            if not token:
+                self.SESSION_TOKEN = secrets.token_urlsafe(32)
+            return self
+        if len(token) < MIN_SESSION_TOKEN_LENGTH:
+            raise ValueError(
+                f"SESSION_TOKEN ausente ou curto (mínimo {MIN_SESSION_TOKEN_LENGTH} caracteres). "
+                "Gere com: openssl rand -base64 32 e grave no Biblo/.env"
+            )
+        return self
 
     @property
     def is_dev(self) -> bool:
