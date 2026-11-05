@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Biblo MCP Server Launcher (Stdio Transport)
+# Compatível com Claude Code, Antigravity, OpenClaw e Cursor.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BIBLO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+# Se o container biblo_api estiver rodando no Docker, executa dentro do container
+if command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^biblo_api$'; then
+    exec docker exec -i biblo_api python -m app.mcp "$@"
+fi
+
+# Fallback local: executa com python3 usando a pasta api no PYTHONPATH
+export PYTHONPATH="${BIBLO_DIR}/api:${PYTHONPATH:-}"
+export LIBRARIES_ROOT="${LIBRARIES_ROOT:-${BIBLO_DIR}/bibliotecas}"
+
+exec python3 -m app.mcp "$@"
+

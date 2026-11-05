@@ -76,6 +76,28 @@ export interface LinksInfo {
   outgoing: Array<{ target: string; path: string | null }>;
 }
 
+export interface GraphNode {
+  id: string;
+  path: string | null;
+  title: string;
+  kind?: DocumentKind | null;
+  isCenter: boolean;
+  unresolved: boolean;
+}
+
+export interface GraphEdge {
+  source: string;
+  target: string;
+  kind: "outgoing" | "backlink";
+}
+
+export interface LocalGraphData {
+  center: string;
+  depth: number;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+}
+
 export interface LLMSettings {
   base_url: string;
   has_api_key: boolean;

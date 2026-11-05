@@ -50,7 +50,12 @@ async def pool() -> AsyncIterator[asyncpg.Pool]:
     await admin.execute(f"CREATE DATABASE {TEST_DB}")
     await admin.close()
     p = await asyncpg.create_pool(
-        user=settings.DB_USER, password=settings.DB_PASSWORD, host=settings.DB_HOST, port=settings.DB_PORT, database=TEST_DB
+        user=settings.DB_USER,
+        password=settings.DB_PASSWORD,
+        host=settings.DB_HOST,
+        port=settings.DB_PORT,
+        database=TEST_DB,
+        server_settings=db.SERVER_SETTINGS,  # como o pool da API: o legado em public não é escondido por biblo.*
     )
     async with p.acquire() as conn:
         assert await db.ensure_schema(conn) is True
@@ -145,3 +150,44 @@ async def test_search_can_be_scoped_to_one_library(pool: asyncpg.Pool, root: Pat
         only_other, _ = await hybrid_search(conn, "gateway", indexer.embedder, library="outra")
     assert {h.path for h in everywhere} == {"notas/config.md", "outra/gateway.md"}
     assert [h.path for h in only_other] == ["outra/gateway.md"]
+
+
+async def test_local_graph_resolution(pool: asyncpg.Pool, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.routers.search import local_graph
+    import app.db as app_db
+
+    monkeypatch.setattr(app_db, "_pool", pool)
+
+    indexer = Indexer(root, pool, FakeEmbedder())
+    await indexer.reconcile()
+
+    # 1. Depth 1 a partir de notas/indice.md
+    res = await local_graph(path="notas/indice.md", depth=1)
+    assert res["center"] == "notas/indice.md"
+    assert res["depth"] == 1
+    node_ids = {n["id"] for n in res["nodes"]}
+    assert "notas/indice.md" in node_ids
+    assert "notas/config.md" in node_ids
+    assert "unresolved:inexistente" in node_ids
+
+    center = next(n for n in res["nodes"] if n["id"] == "notas/indice.md")
+    assert center["isCenter"] is True
+    assert center["title"] == "Índice"
+
+    unresolved = next(n for n in res["nodes"] if n["id"] == "unresolved:inexistente")
+    assert unresolved["unresolved"] is True
+    assert unresolved["path"] is None
+
+    edges = {(e["source"], e["target"]) for e in res["edges"]}
+    assert ("notas/indice.md", "notas/config.md") in edges
+    assert ("notas/indice.md", "unresolved:inexistente") in edges
+
+    # 2. Depth 1 a partir de notas/config.md (recebe backlink de notas/indice.md)
+    res_cfg = await local_graph(path="notas/config.md", depth=1)
+    cfg_nodes = {n["id"] for n in res_cfg["nodes"]}
+    assert "notas/indice.md" in cfg_nodes
+    assert any(
+        e["source"] == "notas/indice.md" and e["target"] == "notas/config.md" and e["kind"] == "backlink"
+        for e in res_cfg["edges"]
+    )
+

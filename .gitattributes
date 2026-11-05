@@ -1,0 +1,2 @@
+# Migrações SQL: checksum (sha256) conferido pelo migrador; LF em qualquer sistema.
+*.sql text eol=lf

@@ -14,7 +14,9 @@ COPY app/ ./app/
 # (definidos no compose), nunca como root.
 USER 1000:1000
 EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+# --proxy-headers só vale para os IPs de FORWARDED_ALLOW_IPS (env lida pelo uvicorn; padrão 127.0.0.1). O compose
+# aponta para o biblo_web: X-Forwarded-For de qualquer outro cliente é ignorado.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
 
 # Imagem de verificação: docker compose run --rm biblo_api_test
 FROM base AS test
