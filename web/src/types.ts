@@ -120,3 +120,6 @@ export interface LLMSettingsInput {
   embedding_provider?: EmbeddingProvider;
   embedding_model?: string;
 }
+
+/** Tipos da API v1 (ED-T01), sem colidir com os nomes da API de arquivos: `V1.Note`, `V1.NoteRevision`… */
+export type * as V1 from "./api/v1/types";
