@@ -5,20 +5,19 @@ from uuid import UUID
 
 import asyncpg
 from fastapi import APIRouter, Depends, Header, Query, Response
-from pydantic import BaseModel, ConfigDict
 
 from app.services import notes_service as notes
 from app.services import revisions
 from app.services.notes_deps import get_pool, require_human_session, require_read, transaction
-from app.services.notes_shared import etag
+from app.services.notes_shared import StrictBody, etag
 
 router = APIRouter(prefix="/api/v1", tags=["Notas"])
 READ = [Depends(require_read)]
 WRITE = [Depends(require_human_session)]
 
 
-class _Body(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class _Body(StrictBody):
+    pass
 
 
 class SaveIn(_Body):
@@ -157,10 +156,16 @@ async def move_note(
 
 @router.post("/notes/{note_id}/rename", dependencies=WRITE)
 async def rename_note(
-    note_id: UUID, payload: RenameIn, if_match: str | None = Header(None), pool: asyncpg.Pool = Depends(get_pool)
+    note_id: UUID,
+    payload: RenameIn,
+    response: Response,
+    if_match: str | None = Header(None),
+    pool: asyncpg.Pool = Depends(get_pool),
 ) -> dict[str, Any]:
     async with transaction(pool) as conn:
-        return await notes.rename_note(conn, str(note_id), payload.model_dump(mode="json"), if_match)
+        result = await notes.rename_note(conn, str(note_id), payload.model_dump(mode="json"), if_match)
+    _with_etag(response, result["note"])
+    return result
 
 
 # ── Revisões ────────────────────────────────────────────────────────────────────────────────────────────────

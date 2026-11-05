@@ -8,18 +8,17 @@ from uuid import UUID
 
 import asyncpg
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict
 
 from app.services import folders_service as folders
 from app.services.notes_deps import get_pool, require_human_session, require_read, transaction
+from app.services.notes_shared import StrictBody
 
 router = APIRouter(prefix="/api/v1", tags=["Bibliotecas"])
 READ = [Depends(require_read)]
 WRITE = [Depends(require_human_session)]
 
 
-class LibraryCreateIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class LibraryCreateIn(StrictBody):
     slug: str
     name: str
     description: str = ""

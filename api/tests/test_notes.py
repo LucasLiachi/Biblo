@@ -337,3 +337,66 @@ async def test_patch_can_clear_area_and_validates_taxonomy(env: Env) -> None:
         f"/api/v1/notes/{note['id']}", json={"slug": "x", "save": {"type": "manual"}}, headers=if_match(2)
     )
     assert slug.status_code == 422  # slug só muda por /rename
+
+
+# ── Ressalvas da revisão do KB-T03 ──────────────────────────────────────────────────────────────────────────
+
+
+async def test_patch_with_null_title_is_422_not_500(env: Env) -> None:
+    note = await env.create_note()
+    for field in ("title", "body", "frontmatter"):
+        res = await env.client.patch(
+            f"/api/v1/notes/{note['id']}", json={field: None, "save": {"type": "manual"}}, headers=if_match(1)
+        )
+        assert res.status_code == 422, (field, res.text)
+        assert res.json()["detail"][0]["loc"] == ["body", field]
+    assert await env.pool.fetchval("SELECT current_revision FROM biblo.notes WHERE id = $1", note["id"]) == 1
+
+
+async def test_if_match_needs_balanced_quotes_and_star_is_409(env: Env) -> None:
+    note = await env.create_note()
+    for value in ('"1', '1"', "*", 'W/"1', ""):
+        res = await env.client.patch(
+            f"/api/v1/notes/{note['id']}", json={"body": "x", "save": {"type": "manual"}}, headers={**JSON, "If-Match": value}
+        )
+        assert res.status_code == 409, value
+        assert res.json()["detail"]["current"]["number"] == 1
+    bare = await env.client.patch(
+        f"/api/v1/notes/{note['id']}", json={"body": "x", "save": {"type": "manual"}}, headers={**JSON, "If-Match": "1"}
+    )
+    assert bare.status_code == 200
+
+
+async def test_nul_character_is_422_in_the_model(env: Env) -> None:
+    note = await env.create_note()
+    cases = [
+        ({"body": "a\u0000b"}, ["body", "body"]),
+        ({"frontmatter": {"tipo": "a\u0000"}}, ["body", "frontmatter"]),
+        ({"frontmatter": {"fontes": [{"url": "x\u0000"}]}}, ["body", "frontmatter"]),
+        ({"frontmatter": {"chave\u0000": 1}}, ["body", "frontmatter"]),
+        ({"title": "t\u0000"}, ["body", "title"]),
+    ]
+    for patch, loc in cases:
+        res = await env.client.patch(
+            f"/api/v1/notes/{note['id']}", json={**patch, "save": {"type": "manual"}}, headers=if_match(1)
+        )
+        assert res.status_code == 422, (patch, res.text)
+        assert res.json()["detail"][0]["loc"] == loc
+    created = await env.client.post(
+        "/api/v1/notes",
+        json={"library_id": env.lib, "folder_id": None, "slug": "s\u0000", "title": "x", "frontmatter": {}, "body": ""},
+        headers=JSON,
+    )
+    assert created.status_code == 422 and created.json()["detail"][0]["loc"] == ["body", "slug"]
+    folder = await env.client.post("/api/v1/folders", json={"library_id": env.lib, "name": "p\u0000"}, headers=JSON)
+    assert folder.status_code == 422 and folder.json()["detail"][0]["loc"] == ["body", "name"]
+
+
+async def test_rename_returns_etag(env: Env) -> None:
+    note = await env.create_note(slug="antes")
+    dry = await env.client.post(
+        f"/api/v1/notes/{note['id']}/rename", json={"slug": "depois", "dry_run": True}, headers=if_match(1)
+    )
+    assert dry.headers["etag"] == '"1"'
+    res = await env.client.post(f"/api/v1/notes/{note['id']}/rename", json={"slug": "depois"}, headers=if_match(1))
+    assert res.status_code == 200 and res.headers["etag"] == '"2"'

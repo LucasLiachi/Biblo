@@ -226,3 +226,33 @@ async def test_revision_type_lets_client_find_last_non_autosave(env: Env) -> Non
     revs = (await env.client.get(f"/api/v1/notes/{note['id']}/revisions", headers=TOKEN)).json()
     last = next(r for r in sorted(revs, key=lambda r: -r["number"]) if r["type"] != "autosave")
     assert last["number"] == 2
+
+
+async def test_compaction_query_uses_indexes_not_a_full_scan(env: Env) -> None:
+    """Ressalva da revisão: a compactação roda a cada salvar e não pode varrer todas as revisões do banco."""
+    async with env.pool.acquire() as conn, conn.transaction():
+        await conn.execute(
+            "INSERT INTO biblo.notes (id, library_id, slug, title, body, content_hash)"
+            " SELECT gen_random_uuid(), $1::uuid, 'n' || g, 'N' || g, '', repeat('0', 64) FROM generate_series(1, 400) g",
+            env.lib,
+        )
+        await conn.execute(
+            "INSERT INTO biblo.note_revisions (note_id, number, body, content_hash, author, kind)"
+            " SELECT n.id, g, '', repeat('0', 64), 'humano', CASE WHEN g % 5 = 0 THEN 'manual' ELSE 'autosave' END"
+            " FROM biblo.notes n, generate_series(1, 50) g WHERE n.library_id = $1::uuid",
+            env.lib,
+        )
+        await conn.execute(
+            "INSERT INTO biblo.note_revisions (note_id, number, body, content_hash, author, kind, restored_from_id)"
+            " SELECT r.note_id, 51, '', repeat('0', 64), 'humano', 'restauracao', r.id FROM biblo.note_revisions r"
+            " WHERE r.number = 2"
+        )
+        await conn.execute("UPDATE biblo.notes SET current_revision = 51 WHERE library_id = $1::uuid", env.lib)
+    await env.pool.execute("ANALYZE biblo.note_revisions; ANALYZE biblo.notes; ANALYZE biblo.deliveries")
+    note_id = await env.pool.fetchval("SELECT id FROM biblo.notes WHERE library_id = $1::uuid LIMIT 1", env.lib)
+    plan = "\n".join(r[0] for r in await env.pool.fetch("EXPLAIN " + revisions.COMPACTION_SQL, note_id))
+    assert "Seq Scan on note_revisions" not in plan, plan  # sem a 0003 a subconsulta cai em Seq Scan (mutação conferida)
+    assert "idx_note_revisions_restored_from" in plan, plan
+    # restauração e entrega só apontam para revisões da própria nota: as subconsultas ficam presas a ela
+    assert "x.note_id = r.note_id" in revisions.COMPACTION_SQL and "d.note_id = r.note_id" in revisions.COMPACTION_SQL
+    assert await env.pool.fetchval("SELECT count(*) FROM biblo.note_revisions") > 20000

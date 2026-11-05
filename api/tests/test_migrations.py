@@ -389,21 +389,22 @@ async def test_down_0002_restores_legacy_index_and_can_reapply(connect: Connect)
     note = await _note(conn, await _library(conn), None)
     await conn.execute("INSERT INTO chunks (note_id, ordinal, start_line, end_line, text) VALUES ($1, 0, 1, 1, 'nota')", note)
 
+    await migrator.rollback(conn, 3)  # a 0003 (índices de revisões) sai antes: só a última pode ser desfeita
     await migrator.rollback(conn, 2)
     assert await _versions(conn) == [1]
     assert await conn.fetchval("SELECT to_regnamespace('biblo')") is None
     assert await _legacy_structure(conn) == before_struct
     assert await _snapshot(conn) == before_data
 
-    assert (await migrator.migrate(conn)).applied == [2]
-    assert await _versions(conn) == [1, 2]
+    assert (await migrator.migrate(conn)).applied == [2, 3]
+    assert await _versions(conn) == [1, 2, 3]
 
 
 @needs_db
 async def test_rollback_only_undoes_the_latest_migration(conn: asyncpg.Connection) -> None:
     with pytest.raises(migrator.MigrationError, match="0001"):
         await migrator.rollback(conn, 1)
-    assert await _versions(conn) == [1, 2]
+    assert await _versions(conn) == [1, 2, 3]
 
 
 # ── Taxonomia e pastas semeadas ────────────────────────────────────────────────────────────────────────────

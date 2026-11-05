@@ -20,9 +20,11 @@ import asyncpg
 from fastapi import HTTPException, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, ConfigDict, field_validator
 
 ARCHIVED_MESSAGE = "Operação recusada: nota arquivada. Desarquive antes de editar."
-_REVISION_TAG = re.compile(r'^(?:W/)?"?(\d+)"?$')
+# `"7"`, `W/"7"` ou `7`: aspas nas duas pontas ou em nenhuma. `*` e qualquer outra forma contam como revisão velha.
+_REVISION_TAG = re.compile(r'^(?:W/)?(?:"(\d+)"|(\d+))$')
 
 # ── Erros ───────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -57,6 +59,33 @@ def unprocessable(loc: tuple[str | int, ...], msg: str, kind: str = "value_error
     raise AssertionError("inalcançável")
 
 
+# ── Modelo base dos corpos de requisição ────────────────────────────────────────────────────────────────────
+
+
+def _has_nul(value: Any) -> bool:
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, dict):
+        return any(_has_nul(k) or _has_nul(v) for k, v in value.items())
+    if isinstance(value, list | tuple):
+        return any(_has_nul(v) for v in value)
+    return False
+
+
+class StrictBody(BaseModel):
+    """Corpo de requisição: campos desconhecidos recusados e nenhum caractere NUL (o Postgres não guarda U+0000 em
+    text/jsonb e responderia 500). O erro sai como 422 com o `loc` do campo, inclusive dentro do frontmatter."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("*", mode="after")
+    @classmethod
+    def _no_nul(cls, value: Any) -> Any:
+        if _has_nul(value):
+            raise ValueError("Caractere nulo (U+0000) não é permitido.")
+        return value
+
+
 # ── Nomes e conteúdo ────────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -81,11 +110,15 @@ def path_segment_error(value: str | None, what: str) -> str | None:
 
 
 def parse_if_match(value: str | None) -> int | None:
-    """`"7"`, `W/"7"` ou `7` → 7. Ausente → 428. Valor ilegível conta como revisão velha (409), como no mock do ED-T01."""
+    """`"7"`, `W/"7"` ou `7` → 7. Ausente → 428.
+
+    Valor ilegível (aspas desbalanceadas, vazio) e `*` contam como revisão velha (409), como no mock do ED-T01: aqui o
+    cliente precisa provar que viu a revisão atual, então "qualquer versão" não serve.
+    """
     if value is None:
         raise HTTPException(status.HTTP_428_PRECONDITION_REQUIRED, "Escrita sem If-Match: envie a revisão atual da nota.")
     match = _REVISION_TAG.match(value.strip())
-    return int(match[1]) if match else None
+    return int(match[1] or match[2]) if match else None
 
 
 def etag(revision: int) -> str:

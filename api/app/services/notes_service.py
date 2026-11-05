@@ -201,6 +201,8 @@ async def update_note(conn: asyncpg.Connection, note_id: str, patch: dict[str, A
 
     errors = FieldErrors()
     _slug_title_errors(errors, None, fields.get("title"))
+    if "title" in fields and fields["title"] is None:
+        errors.add(("title",), "O título é obrigatório.", "missing")
     if "body" in fields and fields["body"] is None:
         errors.add(("body",), "O corpo não pode ser nulo.")
     if "frontmatter" in fields and fields["frontmatter"] is None:

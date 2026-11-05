@@ -75,6 +75,19 @@ async def add_revision(
     return int(row["number"])
 
 
+# Revisões de uma nota com a marca do que não pode sair. As subconsultas ficam presas à mesma nota (restauração e
+# entrega sempre apontam para revisão da própria nota): com isso usam idx_note_revisions_restored_from (0003) e
+# idx_deliveries_note, e salvar não varre o histórico do banco inteiro (teste com EXPLAIN em test_revisions.py).
+COMPACTION_SQL = (
+    "SELECT r.id, r.number, r.kind, r.created_at,"
+    " (EXISTS (SELECT 1 FROM biblo.note_revisions x WHERE x.note_id = r.note_id AND x.restored_from_id = r.id)"
+    "  OR EXISTS (SELECT 1 FROM biblo.deliveries d WHERE d.note_id = r.note_id AND d.revision_id = r.id)"
+    "  OR r.number = n.current_revision) AS pinned"
+    " FROM biblo.note_revisions r JOIN biblo.notes n ON n.id = r.note_id"
+    " WHERE r.note_id = $1::uuid ORDER BY r.number"
+)
+
+
 async def compact_autosaves(
     conn: asyncpg.Connection, note_id: str, *, now: datetime | None = None, max_age: timedelta = AUTOSAVE_MAX_AGE
 ) -> int:
@@ -86,15 +99,7 @@ async def compact_autosaves(
     Devolve quantas revisões removeu. Chame com a nota travada (as escritas da nota passam por `lock_for_write`).
     """
     cutoff = (now or datetime.now(UTC)) - max_age
-    rows = await conn.fetch(
-        "SELECT r.id, r.number, r.kind, r.created_at,"
-        " (EXISTS (SELECT 1 FROM biblo.note_revisions x WHERE x.restored_from_id = r.id)"
-        "  OR EXISTS (SELECT 1 FROM biblo.deliveries d WHERE d.revision_id = r.id)"
-        "  OR r.number = n.current_revision) AS pinned"
-        " FROM biblo.note_revisions r JOIN biblo.notes n ON n.id = r.note_id"
-        " WHERE r.note_id = $1::uuid ORDER BY r.number",
-        note_id,
-    )
+    rows = await conn.fetch(COMPACTION_SQL, note_id)
     doomed: list[Any] = []
     run: list[asyncpg.Record] = []
     opened = False  # já houve uma não-autosave antes da sequência atual

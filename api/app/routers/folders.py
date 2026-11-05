@@ -5,27 +5,25 @@ from uuid import UUID
 
 import asyncpg
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, ConfigDict
 
 from app.services import folders_service as folders
 from app.services.notes_deps import get_pool, require_human_session, require_read, transaction
+from app.services.notes_shared import StrictBody
 
 router = APIRouter(prefix="/api/v1", tags=["Pastas"])
 READ = [Depends(require_read)]
 WRITE = [Depends(require_human_session)]
 
 
-class FolderCreateIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class FolderCreateIn(StrictBody):
     library_id: UUID
     parent_id: UUID | None = None
     name: str
 
 
-class FolderUpdateIn(BaseModel):
+class FolderUpdateIn(StrictBody):
     """Renomear (`name`) e mover (`parent_id`, `null` = raiz) são o mesmo PATCH."""
 
-    model_config = ConfigDict(extra="forbid")
     name: str | None = None
     parent_id: UUID | None = None
 
