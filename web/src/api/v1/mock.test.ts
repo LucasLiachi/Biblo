@@ -219,6 +219,26 @@ describe("mock server: escrita, revisões e conflito", () => {
     expect((await api.links.backlinks(note.id)).backlinks.map((b) => b.note.id)).toContain(ID.transformers);
   });
 
+  it("renomear não lista nem reescreve notas arquivadas (KB § 12)", async () => {
+    const linker = await api.notes.get(ID.transformers);
+    const note = await api.notes.get(ID.attention);
+    expect(linker.body).toContain(`[[${note.slug}`);
+    const archived = await api.notes.archive(linker.id, linker.current_revision);
+    const revsBefore = await api.revisions.list(linker.id);
+
+    const newSlug = "2026-06-01_TEC_IA_CORE_atencao_v02";
+    const preview = await api.notes.rename(note.id, { slug: newSlug, dry_run: true }, note.current_revision);
+    expect(preview.affected_notes.map((r) => r.id)).not.toContain(linker.id);
+
+    const done = await api.notes.rename(note.id, { slug: newSlug }, note.current_revision);
+    expect(done.affected_notes.map((r) => r.id)).not.toContain(linker.id);
+    expect(done.updated_links).toBe(preview.updated_links);
+    const after = await api.notes.get(linker.id);
+    expect(after.body).toBe(archived.body);
+    expect(after.current_revision).toBe(archived.current_revision);
+    expect(await api.revisions.list(linker.id)).toEqual(revsBefore);
+  });
+
   it("mover e arquivar", async () => {
     let note = await api.notes.get(ID.embeddings);
     note = await api.notes.move(note.id, { folder_id: ID.folderTecDev }, note.current_revision);

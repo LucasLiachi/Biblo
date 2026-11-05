@@ -60,7 +60,9 @@ referencie revisões pelo `id` que a API devolveu.
 | Entrega do Vegapunk | `entrega` | `vegapunk` |
 
 Todas mudam a `current_revision`: depois de qualquer uma, use o `current_revision` da nota devolvida no próximo `If-Match`.
-Um rename também muda a `current_revision` das notas que linkavam para ela (as abas abertas dessas notas recebem 409).
+Um rename também muda a `current_revision` das notas **ativas** que linkavam para ela (as abas abertas dessas notas recebem 409).
+Notas arquivadas que linkavam ficam intactas: o rename não as lista em `affected_notes` (nem no `dry_run`), não reescreve
+o corpo delas e não cria revisão (KB § 12).
 
 **Nota arquivada** só aceita leitura, `revisions.restore` e `notes.unarchive`. `update`, `move`, `rename` e `archive`
 sobre ela dão `ConflictError` com mensagem "nota arquivada". `unarchive` numa nota ativa também dá 409.

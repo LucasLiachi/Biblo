@@ -576,7 +576,8 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       const affected: Note[] = [];
       let count = 0;
       for (const m of db.notes) {
-        if (m.id === n.id || m.library_id !== n.library_id) continue;
+        // KB § 12: rename não reescreve notas arquivadas (nem as conta no dry_run).
+        if (m.id === n.id || m.library_id !== n.library_id || m.status !== "ativa") continue;
         const c = parseWikilinks(m.body).filter((l) => keys.has(l.target.toLowerCase())).length;
         if (c) {
           affected.push(m);
