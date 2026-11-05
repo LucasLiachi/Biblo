@@ -1,9 +1,8 @@
 import { autocompletion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { EditorSelection, EditorState } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
 import {
   Decoration,
   EditorView,
@@ -19,10 +18,11 @@ import {
 } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import {
+  BookOpen,
   Bold,
   Code,
   Columns2,
-  Eye,
+  FileCode2,
   Heading2,
   ImagePlus,
   Italic,
@@ -38,15 +38,40 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../api/client";
+import type { ApiV1 } from "../api/v1";
+import { livePreview, markdownSyntax, type HandlersRef } from "../lib/livePreview";
+import { editingKeymap, pasteHandler, wikilinkCompletionSource, type PasteHandlers } from "../lib/livePreview/commands";
 import { extractOutline, toggleTask } from "../lib/markdown";
 import { insideLibrary, libraryOf, stripExtension } from "../lib/paths";
+import { createV1LinkResolver } from "../lib/wikilinks";
 import type { LinksInfo, LocalGraphData, OpenDocument, LibraryEntry } from "../types";
 import { Breadcrumb } from "./Breadcrumb";
 import { LocalGraphView } from "./LocalGraphView";
 import { MarkdownPreview } from "./MarkdownPreview";
 
-type Mode = "edit" | "split" | "preview";
+/** Modos do Obsidian (§ 3.0): live preview (padrão), fonte e leitura; "dividido" é edição + leitura lado a lado. */
+export type EditorMode = "live" | "source" | "split" | "reading";
+type EditingMode = Exclude<EditorMode, "reading">;
+const MODES: readonly EditorMode[] = ["live", "source", "split", "reading"];
+/** Último modo usado (padrão para notas ainda sem escolha). */
 const MODE_KEY = "biblo.editor.mode";
+/** Modo lembrado por nota. */
+export const modeStorageKey = (noteKey: string) => `${MODE_KEY}:${noteKey}`;
+
+/** Valores antigos (edit/preview) continuam válidos. */
+function parseMode(raw: string | null): EditorMode | null {
+  if (raw === "edit") return "live";
+  if (raw === "preview") return "reading";
+  return MODES.includes(raw as EditorMode) ? (raw as EditorMode) : null;
+}
+
+function loadMode(noteKey: string): EditorMode {
+  try {
+    return parseMode(localStorage.getItem(modeStorageKey(noteKey))) ?? "live";
+  } catch {
+    return "live";
+  }
+}
 
 interface MarkdownEditorProps {
   doc: OpenDocument;
@@ -54,8 +79,18 @@ interface MarkdownEditorProps {
   theme: "dark" | "light";
   jumpTo?: { line: number; nonce: number } | null;
   onChange: (path: string, content: string) => void;
-  onOpenLink: (target: string) => void;
+  /** `section` vem de `[[nota#seção]]`. */
+  onOpenLink: (target: string, section?: string | null) => void;
   onOpenPath: (path: string) => void;
+  /** Cliente v1 e biblioteca da nota: autocomplete de `[[`, links quebrados, embeds e transclusão. */
+  apiV1?: ApiV1;
+  libraryId?: string;
+  /** Chave para lembrar o modo por nota (id da nota no v1). Padrão: o caminho do documento. */
+  noteKey?: string;
+  /** Link para nota inexistente (CA1). A criação é ligada no ED-T06/T11. */
+  onCreateFromLink?: (name: string) => void;
+  /** Imagem colada; devolve o markdown a inserir. Sem ela, usa o upload do cliente de arquivos. */
+  onPasteImage?: PasteHandlers["onPasteImage"];
 }
 
 const highlight = HighlightStyle.define([
@@ -142,17 +177,31 @@ function insertBlock(view: EditorView, block: string) {
 const TABLE = "| Coluna | Coluna |\n| --- | --- |\n| valor | valor |";
 const FLOWCHART = "```mermaid\nflowchart LR\n  A[Ideia] --> B{Decisão}\n  B -->|sim| C[Nota]\n  B -->|não| D[Diagrama]\n```";
 
-export function MarkdownEditor({ doc, entries, theme, jumpTo, onChange, onOpenLink, onOpenPath }: MarkdownEditorProps) {
+export function MarkdownEditor({
+  doc,
+  entries,
+  theme,
+  jumpTo,
+  onChange,
+  onOpenLink,
+  onOpenPath,
+  apiV1,
+  libraryId,
+  noteKey,
+  onCreateFromLink,
+  onPasteImage,
+}: MarkdownEditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const [mode, setMode] = useState<Mode>(() => {
-    try {
-      return (localStorage.getItem(MODE_KEY) as Mode) || "edit";
-    } catch {
-      return "edit";
-    }
-  });
+  const readingRef = useRef<HTMLDivElement>(null);
+  const modeKey = noteKey ?? doc.path;
+  const [mode, setMode] = useState<EditorMode>(() => loadMode(modeKey));
+  // Ctrl+E volta para o modo de edição que estava em uso.
+  const lastEditing = useRef<EditingMode>(mode === "reading" ? "live" : mode);
+  if (mode !== "reading") lastEditing.current = mode;
+  const resolver = useMemo(() => (apiV1 && libraryId ? createV1LinkResolver(apiV1, libraryId) : null), [apiV1, libraryId]);
+  const livePreviewSlot = useRef(new Compartment());
   const [showSide, setShowSide] = useState(true);
   const [links, setLinks] = useState<LinksInfo | null>(null);
   const [linksError, setLinksError] = useState<string | null>(null);
@@ -164,21 +213,53 @@ export function MarkdownEditor({ doc, entries, theme, jumpTo, onChange, onOpenLi
   const [graphError, setGraphError] = useState<string | null>(null);
 
   // Refs para os callbacks não recriarem o editor a cada render.
-  const latest = useRef({ onChange, onOpenLink, entries, path: doc.path });
-  latest.current = { onChange, onOpenLink, entries, path: doc.path };
+  const latest = useRef({ onChange, onOpenLink, entries, path: doc.path, resolver });
+  latest.current = { onChange, onOpenLink, entries, path: doc.path, resolver };
 
-  useEffect(() => {
+  const uploadImage = async (file: File) => {
+    // A imagem fica em <biblioteca>/assets; a nota guarda o caminho relativo à biblioteca.
+    const path = await api.uploadAsset(file, `${libraryOf(doc.path)}/assets`);
+    return `![${stripExtension(file.name)}](${insideLibrary(path)})`;
+  };
+
+  // Handlers lidos pelo live preview e pela colagem a cada evento (o editor não é recriado quando mudam).
+  const lpHandlers: HandlersRef = useRef({}).current as HandlersRef;
+  lpHandlers.current = {
+    resolver,
+    onOpenLink: (t, s) => latest.current.onOpenLink(t, s),
+    onCreateFromLink,
+  };
+  const pasteHandlers = useRef<PasteHandlers>({});
+  pasteHandlers.current = { onPasteImage: onPasteImage ?? (apiV1 ? undefined : uploadImage) };
+
+  const chooseMode = (next: EditorMode) => {
+    setMode(next);
     try {
-      localStorage.setItem(MODE_KEY, mode);
+      localStorage.setItem(modeStorageKey(modeKey), next);
+      localStorage.setItem(MODE_KEY, next);
     } catch {
       /* sem armazenamento: o modo volta ao padrão no próximo carregamento */
     }
-  }, [mode]);
+  };
+  const toggleReading = () => chooseMode(mode === "reading" ? lastEditing.current : "reading");
+
+  // Ao entrar na leitura, o foco vai para ela (Ctrl+E continua funcionando); ao sair, volta ao editor.
+  useEffect(() => {
+    if (mode === "reading") readingRef.current?.focus();
+    else view.current?.focus();
+  }, [mode === "reading"]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Live preview liga/desliga sem recriar o editor (fonte ↔ live).
+  useEffect(() => {
+    view.current?.dispatch({ effects: livePreviewSlot.current.reconfigure(mode === "source" ? [] : livePreview(lpHandlers)) });
+  }, [mode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Cria o editor por documento (path). Trocas externas de conteúdo chegam por `revision`.
   useEffect(() => {
     if (!host.current) return;
-    const linkCompletion = (ctx: CompletionContext): CompletionResult | null => {
+    const v1Completion = wikilinkCompletionSource(() => latest.current.resolver);
+    const linkCompletion = (ctx: CompletionContext): CompletionResult | null | Promise<CompletionResult | null> => {
+      if (latest.current.resolver) return v1Completion(ctx);
       const match = ctx.matchBefore(/\[\[[^\]\n]*/);
       if (!match) return null;
       const options = latest.current.entries
@@ -202,16 +283,15 @@ export function MarkdownEditor({ doc, entries, theme, jumpTo, onChange, onOpenLi
         highlightSelectionMatches(),
         search({ top: true }),
         EditorView.lineWrapping,
-        markdown({ base: markdownLanguage }),
+        markdownSyntax(),
         syntaxHighlighting(highlight),
         wikilinkHighlighter,
+        livePreviewSlot.current.of(mode === "source" ? [] : livePreview(lpHandlers)),
         autocompletion({ override: [linkCompletion], icons: false }),
         placeholder("Escreva em Markdown. Use [[ para ligar outra nota."),
+        editingKeymap(),
+        pasteHandler(pasteHandlers),
         keymap.of([
-          { key: "Mod-b", run: (v) => (wrapSelection(v, "**"), true) },
-          { key: "Mod-i", run: (v) => (wrapSelection(v, "*"), true) },
-          { key: "Mod-e", run: (v) => (wrapSelection(v, "`"), true) },
-          indentWithTab,
           ...searchKeymap,
           ...historyKeymap,
           ...defaultKeymap,
@@ -245,7 +325,7 @@ export function MarkdownEditor({ doc, entries, theme, jumpTo, onChange, onOpenLi
       view.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc.path, mode === "preview"]);
+  }, [doc.path, mode === "reading"]);
 
   // Conteúdo trocado por fora (disco, resolução de conflito).
   useEffect(() => {
@@ -311,10 +391,9 @@ export function MarkdownEditor({ doc, entries, theme, jumpTo, onChange, onOpenLi
 
   const act = (fn: (v: EditorView) => void) => () => view.current && fn(view.current);
 
-  const uploadImage = async (file: File) => {
-    // A imagem fica em <biblioteca>/assets; a nota guarda o caminho relativo à biblioteca.
-    const path = await api.uploadAsset(file, `${libraryOf(doc.path)}/assets`);
-    view.current && insertBlock(view.current, `![${stripExtension(file.name)}](${insideLibrary(path)})`);
+  const insertImage = async (file: File) => {
+    const md = await uploadImage(file);
+    if (view.current) insertBlock(view.current, md);
   };
 
   const stateLabel: Record<OpenDocument["state"], string> = {
@@ -335,26 +414,26 @@ export function MarkdownEditor({ doc, entries, theme, jumpTo, onChange, onOpenLi
           <Breadcrumb path={doc.path} />
         </div>
         <div className="toolbar" role="toolbar" aria-label="Formatação">
-          {mode !== "preview" && (
+          {mode !== "reading" && (
             <>
               <button type="button" className="btn btn-ghost btn-icon" title="Negrito (Ctrl+B)" aria-label="Negrito" onClick={act((v) => wrapSelection(v, "**"))}><Bold size={15} /></button>
               <button type="button" className="btn btn-ghost btn-icon" title="Itálico (Ctrl+I)" aria-label="Itálico" onClick={act((v) => wrapSelection(v, "*"))}><Italic size={15} /></button>
               <button type="button" className="btn btn-ghost btn-icon" title="Título" aria-label="Título" onClick={act((v) => prefixLines(v, "## "))}><Heading2 size={15} /></button>
               <button type="button" className="btn btn-ghost btn-icon" title="Lista" aria-label="Lista" onClick={act((v) => prefixLines(v, "- "))}><List size={15} /></button>
               <button type="button" className="btn btn-ghost btn-icon" title="Tarefa" aria-label="Tarefa" onClick={act((v) => prefixLines(v, "- [ ] "))}><ListChecks size={15} /></button>
-              <button type="button" className="btn btn-ghost btn-icon" title="Código (Ctrl+E)" aria-label="Código" onClick={act((v) => wrapSelection(v, "`"))}><Code size={15} /></button>
+              <button type="button" className="btn btn-ghost btn-icon" title="Código" aria-label="Código" onClick={act((v) => wrapSelection(v, "`"))}><Code size={15} /></button>
               <button type="button" className="btn btn-ghost btn-icon" title="Link para nota [[ ]]" aria-label="Wikilink" onClick={act((v) => wrapSelection(v, "[[", "]]", "nota"))}><Link2 size={15} /></button>
               <button type="button" className="btn btn-ghost btn-icon" title="Tabela" aria-label="Tabela" onClick={act((v) => insertBlock(v, TABLE))}><Table size={15} /></button>
               <button type="button" className="btn btn-ghost btn-icon" title="Fluxograma Mermaid" aria-label="Fluxograma" onClick={act((v) => insertBlock(v, FLOWCHART))}><Workflow size={15} /></button>
               <button type="button" className="btn btn-ghost btn-icon" title="Imagem da biblioteca" aria-label="Inserir imagem" onClick={() => fileInput.current?.click()}><ImagePlus size={15} /></button>
               <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden
-                onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void uploadImage(f); }} />
+                onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void insertImage(f); }} />
               <span className="toolbar-separator" />
             </>
           )}
           <div className="view-mode-selector" role="radiogroup" aria-label="Modo de visualização">
-            {([["edit", PencilLine, "Editar"], ["split", Columns2, "Dividido"], ["preview", Eye, "Visualizar"]] as const).map(([id, Icon, label]) => (
-              <button key={id} type="button" role="radio" aria-checked={mode === id} className={`view-mode-btn ${mode === id ? "active" : ""}`} onClick={() => setMode(id)} title={label}>
+            {([["live", PencilLine, "Live preview", "Live preview (Ctrl+E alterna com a leitura)"], ["source", FileCode2, "Fonte", "Markdown cru"], ["split", Columns2, "Dividido", "Edição e leitura lado a lado"], ["reading", BookOpen, "Leitura", "Só leitura (Ctrl+E)"]] as const).map(([id, Icon, label, title]) => (
+              <button key={id} type="button" role="radio" aria-checked={mode === id} className={`view-mode-btn ${mode === id ? "active" : ""}`} onClick={() => chooseMode(id)} title={title}>
                 <Icon size={13} aria-hidden="true" /> <span className="mode-label">{label}</span>
               </button>
             ))}
@@ -452,13 +531,24 @@ export function MarkdownEditor({ doc, entries, theme, jumpTo, onChange, onOpenLi
             )}
           </aside>
         )}
-        <div className={`editor-main ${mode === "split" ? "split" : ""}`}>
-          {mode !== "preview" && <div className="cm-host" ref={host} />}
-          {mode !== "edit" && (
+        <div
+          className={`editor-main ${mode === "split" ? "split" : ""}`}
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "e") {
+              e.preventDefault();
+              toggleReading();
+            }
+          }}
+        >
+          {mode !== "reading" && <div className="cm-host" ref={host} />}
+          {(mode === "split" || mode === "reading") && (
+            <div ref={readingRef} className="reading-host" tabIndex={mode === "reading" ? 0 : -1} aria-label="Leitura da nota" style={{ outline: "none" }}>
             <MarkdownPreview
               source={doc.content}
               library={libraryOf(doc.path)}
               theme={theme}
+              resolver={resolver}
+              onCreateFromLink={onCreateFromLink}
               onOpenLink={onOpenLink}
               onToggleTask={(line) => {
                 const next = toggleTask(doc.content, line);
@@ -467,13 +557,14 @@ export function MarkdownEditor({ doc, entries, theme, jumpTo, onChange, onOpenLi
                 else onChange(doc.path, next);
               }}
             />
+            </div>
           )}
         </div>
       </div>
 
       <div className="doc-status" aria-live="polite">
         <span className={`state-${doc.state}`}>{stateLabel[doc.state]}</span>
-        {mode !== "preview" && <span>Ln {cursor.line}, Col {cursor.col}</span>}
+        {mode !== "reading" && <span>Ln {cursor.line}, Col {cursor.col}</span>}
         <span>{words} palavras</span>
         <span>Markdown</span>
       </div>
