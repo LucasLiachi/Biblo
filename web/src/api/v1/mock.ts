@@ -10,7 +10,9 @@
  * Sessão humana (`/api/session`): `GET` → `{authenticated}`, `POST {token}` → 204 (token certo) / 401 / 422 / 429 com
  * `Retry-After` depois de 5 erros seguidos, `DELETE` → 204. Começa aberta (`authenticated: true`); sem sessão, toda
  * rota da v1 sem `Authorization` responde 401. `mock.session.expire()` simula a expiração; 403 se simula com `failNext`.
- * Todo POST precisa de `Content-Type: application/json` (ou multipart): sem isso, 415.
+ * O 429 do mock é simplificado (5 erros seguidos); o servidor real conta **toda** tentativa de login numa janela de
+ * tempo, por IP e no total.
+ * POST, PATCH e PUT precisam de `Content-Type: application/json` (ou multipart): sem isso, 415 (DELETE não).
  */
 import { createFixtures, revisionId, toRef, type Fixtures } from "./fixtures";
 import { parseRevisionTag } from "./helpers";
@@ -833,7 +835,12 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     const url = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url, "http://mock.local");
     const method = (init.method ?? "GET").toUpperCase();
     const headers = new Headers(init.headers);
-    if (method === "POST" && !(init.body instanceof FormData) && !/^application\/json\b/.test(headers.get("Content-Type") ?? "")) {
+    // Como o security.py: método inseguro com corpo (POST, PATCH, PUT) exige JSON ou multipart; DELETE e GET não.
+    if (
+      (method === "POST" || method === "PATCH" || method === "PUT") &&
+      !(init.body instanceof FormData) &&
+      !/^application\/json\b/.test(headers.get("Content-Type") ?? "")
+    ) {
       return json({ detail: "Use Content-Type: application/json." }, 415);
     }
     if (url.pathname === sessionUrl) return sessionRoute(method, init.body);

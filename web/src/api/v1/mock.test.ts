@@ -410,7 +410,7 @@ describe("mock server: sessão humana", () => {
     expect(err.retryAfter).toBe(60);
   });
 
-  it("POST sem Content-Type JSON (e sem multipart) é recusado com 415", async () => {
+  it("POST, PATCH e PUT sem Content-Type JSON (e sem multipart) são recusados com 415", async () => {
     const n = await api.notes.get(ID.embeddings);
     const res = await mock.fetch(`/api/v1/notes/${n.id}/move`, {
       method: "POST",
@@ -420,6 +420,16 @@ describe("mock server: sessão humana", () => {
     expect(res.status).toBe(415);
     const login = await mock.fetch("/api/session", { method: "POST", body: JSON.stringify({ token: "x" }) });
     expect(login.status).toBe(415);
+    const patch = await mock.fetch(`/api/v1/notes/${n.id}`, {
+      method: "PATCH",
+      headers: { "If-Match": `"${n.current_revision}"` },
+      body: JSON.stringify({ body: "x", save: { type: "manual" } }),
+    });
+    expect(patch.status).toBe(415);
+    const put = await mock.fetch(`/api/v1/notes/${n.id}`, { method: "PUT", body: "{}" });
+    expect(put.status).toBe(415);
+    // DELETE e GET não exigem corpo JSON
+    expect((await mock.fetch("/api/session", { method: "DELETE" })).status).toBe(204);
   });
 });
 

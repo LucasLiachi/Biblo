@@ -102,12 +102,12 @@ export function Login({ login, reason = "initial" }: LoginProps) {
               id={`${titleId}-token`}
               name="token"
               type={visible ? "text" : "password"}
-              autoComplete="current-password"
+              autoComplete="off"
               autoCapitalize="off"
               autoCorrect="off"
               spellCheck={false}
               aria-invalid={error ? true : undefined}
-              aria-describedby={error ? errorId : hintId}
+              aria-describedby={error ? `${hintId} ${errorId}` : hintId}
               onChange={() => error && !waiting && setError(null)}
               style={inputStyle}
             />

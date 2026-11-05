@@ -19,7 +19,8 @@ describe("Login", () => {
     expect(screen.getByRole("dialog", { name: "Entrar no Biblo" })).toBeTruthy();
     const input = field();
     expect(input.type).toBe("password");
-    expect(input.getAttribute("autocomplete")).toBe("current-password");
+    // decisão do planner: o navegador não guarda o token
+    expect(input.getAttribute("autocomplete")).toBe("off");
     expect(document.activeElement).toBe(input);
   });
 
@@ -60,7 +61,10 @@ describe("Login", () => {
     submit();
     await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Token de sessão inválido."));
     expect(field().getAttribute("aria-invalid")).toBe("true");
-    expect(field().getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
+    const describedBy = field().getAttribute("aria-describedby")!.split(" ");
+    expect(describedBy).toHaveLength(2);
+    expect(describedBy[1]).toBe(screen.getByRole("alert").id);
+    expect(document.getElementById(describedBy[0])!.textContent).toMatch(/Cole o token/);
     expect(document.activeElement).toBe(field());
   });
 

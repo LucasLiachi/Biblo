@@ -34,13 +34,13 @@ HttpOnly `biblo_session` (7 dias). O token não fica em `localStorage`, `session
 
 - `api.session` (ou `createSessionClient({ fetch? })`): `check()` → `GET /api/session` (`{authenticated}`) ·
   `login(token)` → `POST /api/session` `{"token"}` (204; 401 `UnauthorizedError`; 429 `TooManyRequestsError` com
-  `retryAfter` em segundos, do `Retry-After`; 422 `ValidationError`; 403 `ForbiddenError`) · `logout()` → `DELETE`.
+  `retryAfter` em segundos, do `Retry-After`; 422 `ValidationError`; 403 `ForbiddenError`) · `logout()` → `DELETE` (401 conta como "já saiu"; rede/5xx rejeitam e a sessão continua).
 - Antes da primeira chamada o cliente confere a sessão uma vez. Sem sessão ele **não** tenta abrir: chama
   `onNeedsLogin` e lança `UnauthorizedError` sem chamar a rota. Um 401 de qualquer rota faz o mesmo (expirou ou saiu)
   e a sessão volta a ser conferida na próxima chamada. O cliente de arquivos antigo (`api/client.ts`) segue a mesma regra.
 - As telas usam `useSession()` (`hooks/useSession.ts`): `status` (`checking` · `authenticated` · `needsLogin` ·
   `error`), `needsLogin`, `reason` (`initial` · `expired` · `logout`), `login`, `logout`, `retry`.
-- Todo POST leva `Content-Type: application/json` (ou é multipart). POSTs sem corpo (`notes.unarchive`,
+- Todo POST/PATCH/PUT leva `Content-Type: application/json` (ou é multipart). POSTs sem corpo (`notes.unarchive`,
   `revisions.restore`) mandam `{}`.
 Todo método de leitura (GET) aceita, por último, `{ signal }` para cancelar (`AbortController`).
 
@@ -137,7 +137,9 @@ expect(mock.calls.filter((c) => c.method === "PATCH").map((c) => c.body.save.typ
 - Sessão: `createMockApi({ authenticated?: boolean = true, token?: string = "token-de-teste" })`. `mock.session.authenticated`
   (leitura e escrita) e `mock.session.expire()`. Sem sessão, toda rota da v1 sem `Authorization` responde 401. Login:
   token certo → 204; errado → 401; corpo sem `token` → 422; 5 erros seguidos → 429 com `Retry-After: 60`.
-- POST sem `Content-Type: application/json` (e sem multipart) → 415, como lembrete do contrato.
+- POST, PATCH e PUT sem `Content-Type: application/json` (e sem multipart) → 415, como o `security.py`; DELETE não exige.
+- O 429 do mock é simplificado (5 erros seguidos). O servidor real conta toda tentativa de login numa janela de tempo,
+  por IP e no total.
 - `GET /notes` pagina como o servidor: `limit` padrão 100 (1 a 1000, fora disso 422) e `offset` ≥ 0; `total` traz a
   contagem completa. **Listagens completas** usam `libraries.tree(id)` (`/libraries/{id}/tree`) ou paginam por `total`
   (`offset += limit` até `offset >= total`); nunca suponha que `notes.list()` sem `limit` traz tudo.

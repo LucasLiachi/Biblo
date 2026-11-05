@@ -52,7 +52,8 @@ const errorMessage = (err: unknown) => (err instanceof Error ? err.message : "Er
 /**
  * Guarda de sessão: sem sessão mostra só o `Login` (o estúdio nem monta, então não chama a API). Se a sessão cair
  * depois (401 em qualquer cliente), o `Login` aparece por cima e o estúdio continua montado, sem perder o que está
- * aberto. Sair grava o que estiver pendente, chama `DELETE /api/session` e desmonta o estúdio.
+ * aberto; enquanto isso o estúdio fica `inert`/`aria-hidden` e os atalhos não disparam. Sair grava o que estiver
+ * pendente (e pede confirmação se algo não gravou), chama `DELETE /api/session` e só desmonta o estúdio se deu certo.
  */
 export function App() {
   const session = useSession();
@@ -65,8 +66,8 @@ export function App() {
 
   const { logout } = session;
   const handleLogout = useCallback(async () => {
+    await logout(); // rejeita se o DELETE falhar: o estúdio mostra o aviso
     forgetSession();
-    await logout();
   }, [logout]);
 
   if (session.status === "checking") {
@@ -90,14 +91,18 @@ export function App() {
   const showStudio = session.status === "authenticated" || (studioMounted && session.reason === "expired");
   return (
     <>
-      {showStudio && <Studio onLogout={handleLogout} />}
+      {showStudio && <Studio onLogout={handleLogout} blocked={session.needsLogin} />}
       {session.needsLogin && <Login login={session.login} reason={showStudio ? "expired" : session.reason} />}
     </>
   );
 }
 
-function Studio({ onLogout }: { onLogout: () => Promise<void> }) {
+function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked: boolean }) {
   const [theme, setTheme] = useState(readTheme);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
+  // Sob o login (sessão caiu), os atalhos globais não agem no estúdio escondido.
+  const blockedRef = useRef(blocked);
+  blockedRef.current = blocked;
   const [libraryOpen, setLibraryOpen] = useState(true);
   const [chatOpen, setChatOpen] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -459,34 +464,72 @@ function Studio({ onLogout }: { onLogout: () => Promise<void> }) {
     return () => window.removeEventListener("beforeunload", warn);
   }, [flushAll]);
 
+  const unlessBlocked = (fn: () => void) => () => {
+    if (!blockedRef.current) fn();
+  };
   useKeyboardShortcuts({
-    onCloseTab: () => activePath && void closeDoc(activePath),
-    onToggleLibraries: () => setLibraryOpen((v) => !v),
-    onToggleChat: () => setChatOpen((v) => !v),
-    onFocusMode: () => {
+    onCloseTab: unlessBlocked(() => activePath && void closeDoc(activePath)),
+    onToggleLibraries: unlessBlocked(() => setLibraryOpen((v) => !v)),
+    onToggleChat: unlessBlocked(() => setChatOpen((v) => !v)),
+    onFocusMode: unlessBlocked(() => {
       // Modo foco: some com as laterais; repetir o atalho traz as duas de volta.
       const anyOpen = libraryOpen || chatOpen;
       setLibraryOpen(!anyOpen);
       setChatOpen(!anyOpen);
-    },
-    onCommandPalette: () => setPaletteOpen((v) => !v),
-    onSave: () => activePath && void saveNow(activePath),
+    }),
+    onCommandPalette: unlessBlocked(() => setPaletteOpen((v) => !v)),
+    onSave: unlessBlocked(() => activePath && void saveNow(activePath)),
   });
 
   const activeDoc = docs.find((d) => d.path === activePath) ?? null;
-  // Sair: grava o que estiver pendente antes de fechar a sessão (o texto não se perde em silêncio).
-  const logout = () => {
-    void flushAll().finally(() => void onLogout());
+  const finishLogout = async () => {
+    setLogoutError(null);
+    try {
+      await onLogout();
+    } catch (err) {
+      setLogoutError(`Não foi possível encerrar a sessão (${errorMessage(err)}). Tente de novo.`);
+    }
   };
+  // Sair: grava o que estiver pendente; se algo não gravou (erro, conflito, sessão já expirada), pergunta antes.
+  // A decisão fica num efeito: só depois do render o estado dos documentos reflete o resultado das gravações.
+  const [logoutRequested, setLogoutRequested] = useState(false);
+  const logout = async () => {
+    await flushAll();
+    setLogoutRequested(true);
+  };
+  useEffect(() => {
+    if (!logoutRequested) return;
+    setLogoutRequested(false);
+    const pending = docs.some((d) => d.content !== d.savedContent || d.state === "conflict" || d.state === "error");
+    if (!pending) {
+      void finishLogout();
+      return;
+    }
+    setConfirm({
+      title: "Sair",
+      message: "Há alterações não gravadas. Sair mesmo assim?",
+      confirmLabel: "Sair mesmo assim",
+      danger: true,
+      onConfirm: finishLogout,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [logoutRequested, docs]);
   const logoutButton = (
-    <button type="button" className="btn btn-ghost" onClick={logout} title="Encerrar a sessão neste navegador">
-      <LogOut size={14} aria-hidden="true" /> Sair
-    </button>
+    <>
+      <button type="button" className="btn btn-ghost" onClick={() => void logout()} title="Encerrar a sessão neste navegador">
+        <LogOut size={14} aria-hidden="true" /> Sair
+      </button>
+      {logoutError && (
+        <span role="alert" style={{ color: "var(--status-danger-fg)", fontSize: "var(--text-sm)" }}>
+          {logoutError}
+        </span>
+      )}
+    </>
   );
   const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
 
   return (
-    <div className="studio">
+    <div className="studio" inert={blocked} aria-hidden={blocked || undefined}>
       <AppHeader
         index={index}
         saveState={activeDoc?.state ?? null}

@@ -13,7 +13,7 @@ export interface SessionState {
   reason: NeedsLoginReason;
   /** Envia o token uma vez. Rejeita com o erro tipado (401, 422, 429 `TooManyRequestsError`). */
   login: (token: string) => Promise<void>;
-  /** `DELETE /api/session` e volta ao login. */
+  /** `DELETE /api/session` e volta ao login. Se o DELETE falhar (rede, 5xx), rejeita e a sessão continua. */
   logout: () => Promise<void>;
   /** Confere a sessão de novo (depois de `status: "error"`, API fora). */
   retry: () => void;
@@ -64,12 +64,10 @@ export function useSession(client: SessionClient = defaultClient): SessionState 
   );
 
   const logout = useCallback(async () => {
-    try {
-      await client.logout();
-    } finally {
-      setReason("logout");
-      setStatus("needsLogin");
-    }
+    // Só vai para o login se o servidor confirmou a saída (o cliente já trata 401 como "saiu").
+    await client.logout();
+    setReason("logout");
+    setStatus("needsLogin");
   }, [client]);
 
   const retry = useCallback(() => {

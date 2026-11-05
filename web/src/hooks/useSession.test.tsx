@@ -59,6 +59,25 @@ describe("useSession", () => {
     expect(hook.result.current.reason).toBe("logout");
   });
 
+  it("logout com falha (502) rejeita e mantém a sessão; 401 conta como saída", async () => {
+    const mock = createMockApi({ authenticated: true });
+    let deleteStatus = 502;
+    const client = createSessionClient({
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) =>
+        init?.method === "DELETE" ? new Response(null, { status: deleteStatus }) : mock.fetch(input, init)) as typeof fetch,
+    });
+    const hook = renderHook(() => useSession(client));
+    await waitFor(() => expect(hook.result.current.status).toBe("authenticated"));
+    await act(async () => {
+      await expect(hook.result.current.logout()).rejects.toMatchObject({ status: 502 });
+    });
+    expect(hook.result.current.status).toBe("authenticated");
+    deleteStatus = 401;
+    await act(() => hook.result.current.logout());
+    expect(hook.result.current.status).toBe("needsLogin");
+    expect(hook.result.current.reason).toBe("logout");
+  });
+
   it("API fora: status error, e retry confere de novo", async () => {
     let up = false;
     const mock = createMockApi({ authenticated: true });
