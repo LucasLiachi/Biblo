@@ -16,9 +16,9 @@ def _settings(**overrides: Any) -> Settings:
 
 
 @pytest.mark.parametrize("env", ["dev", "prod", "producao", ""])
-@pytest.mark.parametrize("token", ["curto", "x" * 31])
-def test_short_session_token_is_refused_outside_test(env: str, token: str) -> None:
-    with pytest.raises(ValidationError, match="openssl rand -base64 32"):
+@pytest.mark.parametrize("token", ["abc", "x"])
+def test_too_short_session_token_is_refused_outside_test(env: str, token: str) -> None:
+    with pytest.raises(ValidationError, match="mínimo 4 caracteres"):
         _settings(BIBLO_ENV=env, SESSION_TOKEN=token)
 
 
@@ -29,6 +29,11 @@ def test_empty_session_token_outside_test_is_generated_in_the_file(env: str, tok
     s = _settings(BIBLO_ENV=env, SESSION_TOKEN=token, SESSION_TOKEN_FILE=str(f))
     assert len(s.SESSION_TOKEN) >= 32 and f.read_text().strip() == s.SESSION_TOKEN
     assert _settings(BIBLO_ENV=env, SESSION_TOKEN=token, SESSION_TOKEN_FILE=str(f)).SESSION_TOKEN == s.SESSION_TOKEN
+
+
+@pytest.mark.parametrize("token", ["lab1", "curto", "x" * 31])
+def test_human_chosen_short_session_token_is_accepted(token: str) -> None:
+    assert _settings(BIBLO_ENV="dev", SESSION_TOKEN=token).SESSION_TOKEN == token
 
 
 def test_environment_token_has_priority_over_the_file(tmp_path: Path) -> None:

@@ -15,6 +15,9 @@ Antes, ``GET /api/session`` entregava o cookie a qualquer programa da máquina o
   um cookie copiado continua válido até expirar: limitação aceita para um lab local).
 
 O cabeçalho ``X-Biblo-Token`` com o próprio token continua aceito para scripts do humano (ver ``is_human_request``).
+Token do ``.env`` curto (mínimo 4, decisão do humano em 2026-11-05, risco aceito em lab local 127.0.0.1): por isso o cabeçalho
+errado também conta no limite por IP. Limitação: a chave do HMAC da sessão é um SHA-256 simples do token, então um cookie
+vazado permite adivinhar um token curto offline; use token longo se isso importar.
 """
 
 from __future__ import annotations
@@ -36,7 +39,8 @@ COOKIE_PATH = "/api"
 SESSION_TTL_SECONDS = 7 * 24 * 3600
 VERSION = "v1"
 
-# Só por IP (sem teto global: ver docstring do módulo). 5/min contra um token de >= 32 caracteres basta.
+# Só por IP (sem teto global: ver docstring do módulo). O token do .env pode ser curto (>= 4, escolha do humano):
+# por isso o limite vale também para o cabeçalho X-Biblo-Token errado, não só para o POST /api/session.
 MAX_ATTEMPTS_PER_IP = 5
 WINDOW_SECONDS = 60.0
 
@@ -99,7 +103,18 @@ def token_matches(candidate: str | None) -> bool:
 
 def is_human_request(request: Request) -> bool:
     """Ponto único de "esta requisição é do humano?": cookie de sessão emitido pelo login ou X-Biblo-Token."""
-    return is_valid(request.cookies.get(COOKIE_NAME)) or token_matches(request.headers.get("x-biblo-token"))
+    if is_valid(request.cookies.get(COOKIE_NAME)):
+        return True
+    candidate = request.headers.get("x-biblo-token")
+    if candidate is None:
+        return False
+    ip = request.client.host if request.client else "desconhecido"
+    if is_blocked(ip):  # antes de comparar: nem o token certo passa até a janela vencer (mesmo critério do login)
+        return False
+    if token_matches(candidate):
+        return True
+    register_attempt(ip)  # token errado no cabeçalho conta como tentativa: sem isso um token curto cairia por força bruta
+    return False
 
 
 # ── Limite de tentativas ──────────────────────────────────────────────────────────────────────────────────
@@ -110,6 +125,15 @@ _per_ip: dict[str, deque[float]] = {}
 def _prune(window: deque[float], now: float) -> None:
     while window and window[0] <= now - WINDOW_SECONDS:
         window.popleft()
+
+
+def is_blocked(ip: str) -> bool:
+    """True se o IP já esgotou as tentativas da janela (não conta tentativa)."""
+    window = _per_ip.get(ip)
+    if window is None:
+        return False
+    _prune(window, _clock())
+    return len(window) >= MAX_ATTEMPTS_PER_IP
 
 
 def register_attempt(ip: str) -> int | None:

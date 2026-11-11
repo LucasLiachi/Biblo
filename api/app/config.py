@@ -7,6 +7,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from app.services.bootstrap_token import MIN_LENGTH as MIN_SESSION_TOKEN_LENGTH
 from app.services.bootstrap_token import SessionTokenFileError, load_or_create_session_token
 
+# SESSION_TOKEN vindo do .env é uma senha escolhida pelo humano (lab local, 127.0.0.1): aceita curta. O limite de
+# 5 tentativas/min por IP (auth_session) é a defesa. O token gerado em arquivo continua forte (MIN_SESSION_TOKEN_LENGTH).
+MIN_ENV_SESSION_TOKEN_LENGTH = 4
+
 # Placeholders publicados em documentação antiga; nunca aceitos como senha real.
 KNOWN_INSECURE_PASSWORDS = {"biblo_secret_pass", "biblo_dev_pass", "postgres", "changeme"}
 
@@ -88,10 +92,10 @@ class Settings(BaseSettings):
             except SessionTokenFileError as exc:
                 raise ValueError(str(exc)) from None
             return self
-        if len(token) < MIN_SESSION_TOKEN_LENGTH:
+        if len(token) < MIN_ENV_SESSION_TOKEN_LENGTH:  # senha escolhida pelo humano (lab local): curta é aceita
             raise ValueError(
-                f"SESSION_TOKEN curto (mínimo {MIN_SESSION_TOKEN_LENGTH} caracteres). "
-                "Gere com: openssl rand -base64 32, ou deixe vazio para a API gerar o token em data/.session-token"
+                f"SESSION_TOKEN curto (mínimo {MIN_ENV_SESSION_TOKEN_LENGTH} caracteres). "
+                "Escolha uma senha sua, ou deixe vazio para a API gerar o token em data/.session-token"
             )
         return self
 

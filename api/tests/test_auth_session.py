@@ -180,3 +180,17 @@ def test_no_route_returns_the_session_token() -> None:
     """Nenhuma rota tem o token na resposta: só POST/DELETE/GET de /api/session tocam a sessão, e nenhum o devolve."""
     session_routes = {(m, r.path) for r in app.routes if getattr(r, "path", "") == "/api/session" for m in r.methods}  # type: ignore[attr-defined]
     assert session_routes == {("GET", "/api/session"), ("POST", "/api/session"), ("DELETE", "/api/session")}
+
+
+async def test_wrong_x_biblo_token_header_counts_against_the_ip_limit(client: httpx.AsyncClient) -> None:
+    """Token curto: errar o cabeçalho não pode ser ilimitado. Esgotada a janela, nem o token certo passa."""
+    for _ in range(auth_session.MAX_ATTEMPTS_PER_IP):
+        assert (await client.get("/api/files/tree", headers={"X-Biblo-Token": "errado"})).status_code == 401
+    right = {"X-Biblo-Token": settings.SESSION_TOKEN}
+    assert (await client.get("/api/session", headers=right)).json() == {"authenticated": False}
+
+
+async def test_correct_x_biblo_token_header_is_never_counted(client: httpx.AsyncClient) -> None:
+    right = {"X-Biblo-Token": settings.SESSION_TOKEN}
+    for _ in range(auth_session.MAX_ATTEMPTS_PER_IP * 3):
+        assert (await client.get("/api/session", headers=right)).json() == {"authenticated": True}
