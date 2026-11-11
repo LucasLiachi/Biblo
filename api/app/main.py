@@ -21,6 +21,7 @@ from app.routers.mcp_routes import router as mcp_router
 from app.routers.notes import router as notes_router
 from app.routers.search import router as search_router
 from app.routers.settings import router as settings_router
+from app.routers.taxonomy import router as taxonomy_router
 from app.services import auth, auth_session, bootstrap_service, llm_settings
 from app.services.embeddings import embeddings_client
 from app.services.indexer import Indexer, set_indexer
@@ -151,3 +152,4 @@ app.include_router(clients_router)
 app.include_router(notes_router)
 app.include_router(folders_router)
 app.include_router(libraries_router)
+app.include_router(taxonomy_router)

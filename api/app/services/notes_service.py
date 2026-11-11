@@ -2,7 +2,7 @@
 
 Toda escrita roda numa transação: trava a nota, confere o If-Match, muda os campos e grava a revisão (que move a
 `current_revision`). Criar grava a nota e a revisão 1 juntas; `current_revision` nunca fica NULL depois do commit.
-A validação completa do CONTRATO (formato do slug, frontmatter obrigatório) é do KB-T04: aqui só o que o schema exige.
+A validação do CONTRATO (slug, frontmatter) está em `contract.py` e só vale nas bibliotecas com `contract_validation`.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from typing import Any
 
 import asyncpg
 
+from app.services import contract, rename
 from app.services.notes_shared import (
     NOTE_COLUMNS,
     NOTE_FROM,
@@ -23,7 +24,6 @@ from app.services.notes_shared import (
     lock_for_write,
     not_found,
     path_segment_error,
-    ref_out,
     sha256_text,
     summary_out,
     unprocessable,
@@ -155,7 +155,7 @@ async def get_note(conn: asyncpg.Connection, note_id: str) -> dict[str, Any]:
 
 async def create_note(conn: asyncpg.Connection, data: dict[str, Any], *, author: str = "humano") -> dict[str, Any]:
     library_id = data["library_id"]
-    await fetch_library(conn, library_id)
+    library = await fetch_library(conn, library_id)
     folder_id, slug, title = data.get("folder_id"), data["slug"], data["title"]
     area, subarea = data.get("area"), data.get("subarea")
     kind, label, message = save_meta(data.get("save"))
@@ -164,6 +164,9 @@ async def create_note(conn: asyncpg.Connection, data: dict[str, Any], *, author:
     _slug_title_errors(errors, slug, title)
     await _check_folder(conn, errors, library_id, folder_id)
     await _check_taxonomy(conn, errors, area, subarea)
+    # O importador (autor != humano) tem a própria checagem do CONTRATO, com avisos; a API do editor valida aqui.
+    if library["contract_validation"] and author == "humano":
+        contract.validate_new(errors, data)
     errors.raise_if_any()
     await _check_slug_free(conn, library_id, folder_id, slug)
 
@@ -211,6 +214,11 @@ async def update_note(conn: asyncpg.Connection, note_id: str, patch: dict[str, A
     subarea = fields.get("subarea", note["subarea"])
     if "area" in fields or "subarea" in fields:
         await _check_taxonomy(conn, errors, area, subarea)
+    if (await fetch_library(conn, note["library_id"]))["contract_validation"]:
+        if "frontmatter" in fields and isinstance(fields["frontmatter"], dict):
+            contract.check_frontmatter(errors, fields["frontmatter"])
+        if "area" in fields or "subarea" in fields:
+            contract.check_slug(errors, note["slug"], area, subarea)
     errors.raise_if_any()
 
     if fields:
@@ -251,45 +259,27 @@ async def move_note(conn: asyncpg.Connection, note_id: str, folder_id: str | Non
     return await fetch_note(conn, note_id)
 
 
-async def links_affected_by_rename(conn: asyncpg.Connection, note: dict[str, Any]) -> tuple[int, list[dict[str, Any]]]:
-    """Wikilinks de outras notas **ativas** da mesma biblioteca que apontam para `note` (via `biblo.note_links`).
-
-    Notas arquivadas não entram (o rename não reescreve os links delas). `note_links` é derivado pelo indexador
-    (KB-T06); até lá fica vazio e a contagem é 0.
-    """
-    rows = await conn.fetch(
-        f"SELECT {NOTE_COLUMNS} FROM biblo.note_links l"
-        f" JOIN {NOTE_FROM} ON n.id = l.source_note_id"
-        " WHERE l.target_note_id = $1::uuid AND n.id <> $1::uuid AND n.library_id = $2::uuid AND n.status = 'ativa'"
-        " ORDER BY lower(n.title), n.id",
-        note["id"],
-        note["library_id"],
-    )
-    seen: dict[str, dict[str, Any]] = {}
-    for r in rows:
-        seen.setdefault(r["id"], ref_out(r))
-    return len(rows), list(seen.values())
-
-
 async def rename_note(conn: asyncpg.Connection, note_id: str, data: dict[str, Any], if_match: str | None) -> dict[str, Any]:
-    """Troca slug (e título, se vier). `dry_run` só conta os links afetados, sem gravar nada.
-
-    A reescrita dos wikilinks das outras notas (revisões `manual` com autor `sistema`) é do KB-T04: até lá o rename
-    real devolve `updated_links = 0` e `affected_notes = []` (nada foi reescrito).
-    """
+    """Troca slug (e título, se vier) e reescreve os wikilinks das notas ativas da biblioteca (revisões `manual`,
+    autor `sistema`). `dry_run` só conta os links e as notas afetadas, sem gravar nada."""
     note = await lock_for_write(conn, note_id, if_match)
     slug = data["slug"]
     title = data.get("title") if data.get("title") is not None else note["title"]
     errors = FieldErrors()
     _slug_title_errors(errors, slug, title)
+    if (await fetch_library(conn, note["library_id"]))["contract_validation"]:
+        contract.check_slug(errors, slug, note["area"], note["subarea"])
     errors.raise_if_any()
     await _check_slug_free(conn, note["library_id"], note["folder_id"], slug, note_id)
 
-    if data.get("dry_run"):
-        count, affected = await links_affected_by_rename(conn, note)
-        return {"note": note, "updated_links": count, "affected_notes": affected, "dry_run": True}
-
     old_slug = note["slug"]
+    items = await rename.affected(conn, note, slug) if slug != old_slug else []
+    refs = [ref for ref, _, _ in items]
+    count = sum(n for _, _, n in items)
+    if data.get("dry_run"):
+        return {"note": note, "updated_links": count, "affected_notes": refs, "dry_run": True}
+
     await conn.execute("UPDATE biblo.notes SET slug = $2, title = $3 WHERE id = $1::uuid", note_id, slug, title)
     await add_revision(conn, note_id, kind="manual", author="humano", message=f"Renomeada de {old_slug}")
-    return {"note": await fetch_note(conn, note_id), "updated_links": 0, "affected_notes": [], "dry_run": False}
+    await rename.apply(conn, items, old_slug, slug)
+    return {"note": await fetch_note(conn, note_id), "updated_links": count, "affected_notes": refs, "dry_run": False}

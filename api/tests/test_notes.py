@@ -294,7 +294,14 @@ async def test_create_validates_schema_with_fastapi_422(env: Env) -> None:
 
 async def test_create_with_taxonomy_and_folder_in_second_brain(env: Env) -> None:
     folder = await env.folder_id("knowledge/TEC_Tecnologia/IA_Inteligencia-Artificial")
-    note = await env.create_note(library_id=env.second_brain, folder_id=folder, area="TEC", subarea="IA")
+    note = await env.create_note(
+        library_id=env.second_brain,
+        folder_id=folder,
+        area="TEC",
+        subarea="IA",
+        slug="2026-11-01_TEC_IA_CORE_atencao_v01",
+        frontmatter={"id_criacao": "202611010900", "tipo": "permanente", "fontes": [], "tags": []},
+    )
     assert note["folder_path"] == "knowledge/TEC_Tecnologia/IA_Inteligencia-Artificial"
     assert (note["area"], note["subarea"]) == ("TEC", "IA")
     unknown_lib = await env.client.post(
