@@ -11,7 +11,7 @@ X_BIBLO_TOKEN_HEADER = APIKeyHeader(name="X-Biblo-Token", auto_error=False)
 _BEARER_DOC = HTTPBearer(auto_error=False)
 
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
-MULTIPART_PATHS = {"/api/assets"}
+MULTIPART_PATHS = {"/api/assets", "/api/v1/attachments"}
 
 CSP_POLICY = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
