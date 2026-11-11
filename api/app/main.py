@@ -15,6 +15,7 @@ from app.routers.attachments import router as attachments_router
 from app.routers.chat import router as chat_router
 from app.routers.clients import router as clients_router
 from app.routers.deliveries import router as deliveries_router
+from app.routers.export import router as export_router
 from app.routers.files import router as files_router
 from app.routers.folders import router as folders_router
 from app.routers.index_routes import router as index_router
@@ -157,3 +158,4 @@ app.include_router(libraries_router)
 app.include_router(taxonomy_router)
 app.include_router(attachments_router)
 app.include_router(deliveries_router)
+app.include_router(export_router)
