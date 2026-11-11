@@ -64,9 +64,7 @@ async def chat_stream(payload: ChatPayload, request: Request) -> StreamingRespon
 
     question = payload.messages[-1].content
     async with db.acquire() as conn:
-        hits, mode = await hybrid_search(
-            conn, question, embeddings_client, limit=settings.RAG_TOP_K, library=payload.library
-        )
+        hits, mode = await hybrid_search(conn, question, embeddings_client, limit=settings.RAG_TOP_K, library=payload.library)
     history = [m.model_dump() for m in payload.messages]
     guide = llm_settings.load().guide_prompt
     messages, used = build_chat_messages(history, hits, settings.RAG_MAX_CONTEXT_TOKENS, guide)

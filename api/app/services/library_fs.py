@@ -13,13 +13,12 @@ DOCUMENT_EXTENSIONS = {".md", ".markdown", ".excalidraw"}
 ASSET_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"}
 ALLOWED_EXTENSIONS = DOCUMENT_EXTENSIONS | ASSET_EXTENSIONS
 
+
 def _bad_request(detail: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
 
 
-def resolve_safe_path(
-    libraries_root: Path, relative_path: str, must_exist: bool = False, allow_dir: bool = True
-) -> Path:
+def resolve_safe_path(libraries_root: Path, relative_path: str, must_exist: bool = False, allow_dir: bool = True) -> Path:
     """Resolve um caminho relativo garantindo que ele fique dentro da raiz das bibliotecas.
 
     O caminho chega já decodificado pelo framework; não decodificamos de novo para
@@ -138,13 +137,15 @@ def build_tree(libraries_root: Path) -> list[dict[str, Any]]:
         if item.is_dir():
             entries.append({"path": rel, "name": item.name, "type": "library" if top_level else "directory"})
         elif item.is_file() and not top_level and item.suffix.lower() in ALLOWED_EXTENSIONS:
-            entries.append({
-                "path": rel,
-                "name": item.name,
-                "type": "file",
-                "kind": document_kind(item),
-                "size": item.stat().st_size,
-            })
+            entries.append(
+                {
+                    "path": rel,
+                    "name": item.name,
+                    "type": "file",
+                    "kind": document_kind(item),
+                    "size": item.stat().st_size,
+                }
+            )
     entries.sort(key=lambda e: (e["path"].count("/"), e["type"] == "file", e["path"].lower()))
     return entries
 

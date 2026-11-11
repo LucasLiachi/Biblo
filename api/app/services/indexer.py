@@ -1,31 +1,24 @@
-"""Indexador: mantém o índice do Postgres fiel às bibliotecas em disco.
+"""Indexador: deriva de `biblo.notes` o índice de busca (chunks), as tags e os links.
 
-- No boot, reconcilia disco x banco (novos, alterados e órfãos).
-- Em execução, recebe eventos do watchdog (inotify ou polling) e da própria API.
-- Embeddings são opcionais: sem provedor, o índice fica só com FTS e os vetores
-  faltantes são completados quando o provedor volta.
+O banco é a fonte (KB-T06). Não há watcher de arquivos: toda escrita de nota enfileira o id dela (`enqueue_notes`,
+chamado por `revisions.add_revision`) e o worker reindexa em lote, depois de um debounce curto. No boot, notas ativas
+sem chunks são indexadas (índice vazio = reindexação completa). Embeddings ficaram de fora (backlog B9): os chunks
+guardam `embedding = NULL` e a busca é textual (`portuguese_unaccent`).
 """
 
 import asyncio
-import os
-import platform
+import json
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 import asyncpg
-from watchdog.events import FileSystemEvent, FileSystemEventHandler
-from watchdog.observers import Observer
-from watchdog.observers.api import BaseObserver
-from watchdog.observers.polling import PollingObserver
 
 from app.config import settings
-from app.services.embeddings import EmbeddingsClient, EmbeddingsUnavailable
-from app.services.library_fs import DOCUMENT_EXTENSIONS, compute_sha256, is_hidden
-from app.services.parser import normalize_link_target, parse_document
+from app.importer.vault import collect_tags, header_fields
+from app.services.parser import Chunk, extract_wikilinks, parse_markdown, strip_code
 
-DEBOUNCE_SECONDS = 0.8
-EMBED_BATCH = 16
+DEBOUNCE_SECONDS = 0.5
+MAX_ATTEMPTS = 3  # nota ainda invisível (transação de criação aberta) é tentada de novo
 
 
 class IndexerState:
@@ -39,313 +32,192 @@ class IndexerState:
         self.pending = 0
         self.last_reconciliation: str | None = None
         self.last_error: str | None = None
-        self.embedding_model = ""
+        self.embedding_model = "desativado"
         self.embeddings_error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
 
 
-def detect_needs_polling(libraries_root: Path) -> bool:
-    """inotify não atravessa drvfs/9p (WSL2 em /mnt/c, alguns bind mounts do Docker Desktop)."""
-    resolved = str(libraries_root.resolve())
-    if "microsoft" in platform.release().lower() and resolved.startswith("/mnt/"):
-        return True
-    try:
-        with open("/proc/mounts", encoding="utf-8") as f:
-            for line in f:
-                parts = line.split()
-                if len(parts) >= 3 and resolved.startswith(parts[1]) and parts[2] in ("9p", "drvfs", "fuse.grpcfuse", "virtiofs"):
-                    if parts[1] != "/":
-                        return True
-    except OSError:
-        pass
-    return False
-
-
-class _Handler(FileSystemEventHandler):
-    def __init__(self, indexer: "Indexer") -> None:
-        self.indexer = indexer
-
-    # Só eventos de escrita. "opened"/"closed_no_write" chegam a cada leitura (inclusive as do
-    # próprio indexador) e realimentariam a fila sem fim.
-    WRITE_EVENTS = frozenset({"created", "modified", "deleted", "moved", "closed"})
-
-    def on_any_event(self, event: FileSystemEvent) -> None:
-        if event.event_type not in self.WRITE_EVENTS:
-            return
-        if event.is_directory and event.event_type not in ("moved", "deleted"):
-            return
-        paths = [event.src_path]
-        if dest := getattr(event, "dest_path", None):
-            paths.append(dest)
-        for raw in paths:
-            self.indexer.notify_threadsafe(os.fsdecode(raw))
+def build_chunks(title: str, body: str) -> list[Chunk]:
+    """Chunks do corpo, com o título na frente do heading (a busca acha a nota pelo título). Nota vazia vira 1 chunk."""
+    chunks = parse_markdown(body, title).chunks[: settings.MAX_CHUNKS_PER_DOC]
+    for chunk in chunks:
+        chunk.heading = f"{title} > {chunk.heading}" if chunk.heading else title
+    return chunks or [Chunk(0, title, 1, 1, title)]
 
 
 class Indexer:
-    def __init__(self, libraries_root: Path, pool: asyncpg.Pool | None, embedder: EmbeddingsClient) -> None:
-        self.libraries_root = libraries_root.resolve()
+    def __init__(self, pool: asyncpg.Pool | None) -> None:
         self.pool = pool
-        self.embedder = embedder
         self.state = IndexerState()
-        self.state.embedding_model = embedder.model_id if embedder.enabled else "desativado"
-        self._queue: asyncio.Queue[str] = asyncio.Queue()
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._observer: BaseObserver | None = None
-        self._tasks: list[asyncio.Task[None]] = []
+        self.debounce = DEBOUNCE_SECONDS
+        self._pending: set[str] = set()
+        self._attempts: dict[str, int] = {}
+        self._wake = asyncio.Event()
+        self._lock = asyncio.Lock()
+        self._task: asyncio.Task[None] | None = None
 
     # ---------- ciclo de vida ----------
 
     async def start(self) -> None:
-        self._loop = asyncio.get_running_loop()
         if self.pool is None:
             self.state.status = "offline"
             self.state.last_error = "Banco indisponível: busca e chat ficam desativados até a reconexão."
             return
         self.state.db_connected = True
-        await self.check_embedding_space()
         await self.reconcile()
-        self._start_observer()
-        self._tasks.append(asyncio.create_task(self._worker()))
-        self._tasks.append(asyncio.create_task(self._backfill_loop()))
+        self._task = asyncio.create_task(self._worker())
 
     async def stop(self) -> None:
-        if self._observer:
-            self._observer.stop()
-            self._observer.join(timeout=3)
-        for task in self._tasks:
-            task.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
+        if self._task:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
 
-    def _start_observer(self) -> None:
-        mode = settings.WATCHER_MODE
-        if mode == "auto":
-            mode = "polling" if detect_needs_polling(self.libraries_root) else "inotify"
-        observer: BaseObserver = PollingObserver(timeout=2.0) if mode == "polling" else Observer()
-        observer.schedule(_Handler(self), str(self.libraries_root), recursive=True)
-        observer.daemon = True
-        observer.start()
-        self._observer = observer
-        self.state.watcher_mode = mode
+    # ---------- fila ----------
 
-    # ---------- entrada de eventos ----------
-
-    def notify_threadsafe(self, absolute_path: str) -> None:
-        if self._loop is not None:
-            self._loop.call_soon_threadsafe(self.notify, absolute_path)
+    def enqueue_notes(self, *note_ids: str) -> None:
+        """Agenda a reindexação das notas (chamado dentro da transação de escrita; o worker espera o commit)."""
+        self._pending.update(note_ids)
+        self.state.pending = len(self._pending)
+        self._wake.set()
 
     def notify(self, absolute_path: str) -> None:
-        """Agenda (re)indexação de um caminho absoluto, de arquivo ou pasta."""
-        self._queue.put_nowait(absolute_path)
-        self.state.pending = self._queue.qsize()
+        """Compatibilidade da API de arquivos (sai no KB-T08): o disco não alimenta mais o índice."""
 
     async def _worker(self) -> None:
         while True:
-            first = await self._queue.get()
-            batch = {first}
-            await asyncio.sleep(DEBOUNCE_SECONDS)
-            while not self._queue.empty():
-                batch.add(self._queue.get_nowait())
-            self.state.pending = 0
-            self.state.status = "indexing"
-            for path in sorted(batch):
-                try:
-                    await self._sync_path(Path(path))
-                except Exception as exc:  # um arquivo ruim não derruba o indexador
-                    self.state.last_error = f"{path}: {exc}"
-            await self.refresh_counts()
+            await self._wake.wait()
+            await asyncio.sleep(self.debounce)
+            await self.flush()
+
+    async def flush(self) -> None:
+        """Processa a fila agora (o worker e os testes usam o mesmo caminho)."""
+        async with self._lock:
+            while self._pending:
+                batch, self._pending = self._pending, set()
+                self._wake.clear()
+                self.state.pending = 0
+                self.state.status = "indexing"
+                for note_id in sorted(batch):
+                    try:
+                        if not await self.index_note(note_id):
+                            self._retry(note_id)
+                    except Exception as exc:  # uma nota ruim não derruba o indexador
+                        self.state.last_error = f"{note_id}: {exc}"
+                await self.refresh_counts()
             self.state.status = "idle"
 
-    # ---------- sincronização ----------
+    def _retry(self, note_id: str) -> None:
+        self._attempts[note_id] = self._attempts.get(note_id, 0) + 1
+        if self._attempts[note_id] < MAX_ATTEMPTS:
+            self._pending.add(note_id)
+        else:
+            self._attempts.pop(note_id, None)
 
-    def _rel(self, path: Path) -> str | None:
-        try:
-            rel = path.resolve().relative_to(self.libraries_root).as_posix()
-        except ValueError:
-            return None
-        return None if is_hidden(rel) else rel
+    # ---------- indexação ----------
 
-    async def _sync_path(self, path: Path) -> None:
-        rel = self._rel(path)
-        if rel is None:
-            return
-        if path.is_dir():
-            for child in path.rglob("*"):
-                if child.suffix.lower() in DOCUMENT_EXTENSIONS:
-                    await self._sync_path(child)
-            return
-        if path.suffix.lower() not in DOCUMENT_EXTENSIONS and path.exists():
-            return
-        if "/" not in rel and path.is_file():
-            return  # documentos só existem dentro de uma biblioteca
-        if not path.exists():
-            await self._delete_prefix(rel)
-            return
-        # Eco do autosave: a API já notificou este conteúdo, então o hash bate e index_file não refaz nada.
-        data = path.read_bytes()
-        await self.index_file(rel, data, compute_sha256(data))
-
-    async def _delete_prefix(self, rel: str) -> None:
+    async def index_note(self, note_id: str) -> bool:
+        """Refaz chunks, tags e links de uma nota. False = a nota ainda não existe para esta conexão."""
         assert self.pool is not None
-        async with self.pool.acquire() as conn:
-            await conn.execute("DELETE FROM documents WHERE path = $1 OR path LIKE $2", rel, rel.rstrip("/") + "/%")
-
-    async def index_file(self, rel: str, data: bytes, etag: str, force: bool = False) -> bool:
-        """Indexa um documento se o hash mudou. Devolve True se reindexou."""
-        assert self.pool is not None
-        if len(data) > settings.MAX_DOCUMENT_MB * 1024 * 1024:
-            self.state.last_error = f"{rel} excede MAX_DOCUMENT_MB={settings.MAX_DOCUMENT_MB}; não indexado."
-            return False
-        async with self.pool.acquire() as conn:
-            known = await conn.fetchval("SELECT content_hash FROM documents WHERE path = $1", rel)
-        if known == etag and not force:
-            return False
-
-        parsed = parse_document(rel, data.decode("utf-8", errors="replace"), max_chunks=settings.MAX_CHUNKS_PER_DOC)
-        vectors: list[list[float] | None] = [None] * len(parsed.chunks)
-        if self.embedder.enabled and parsed.chunks:
-            try:
-                computed: list[list[float]] = []
-                texts = [f"{c.heading}\n{c.text}" for c in parsed.chunks]
-                for i in range(0, len(texts), EMBED_BATCH):
-                    computed += await self.embedder.embed(texts[i : i + EMBED_BATCH])
-                vectors = list(computed)
-                self.state.embeddings_error = None
-            except EmbeddingsUnavailable as exc:
-                self.state.embeddings_error = str(exc)
-
-        link_key = normalize_link_target(rel)
         async with self.pool.acquire() as conn, conn.transaction():
-            doc_id = await conn.fetchval(
-                """
-                INSERT INTO documents (path, link_key, kind, title, content_hash, updated_at)
-                VALUES ($1, $2, $3, $4, $5, now())
-                ON CONFLICT (path) DO UPDATE SET link_key = EXCLUDED.link_key, kind = EXCLUDED.kind,
-                    title = EXCLUDED.title, content_hash = EXCLUDED.content_hash, updated_at = now()
-                RETURNING id
-                """,
-                rel, link_key, parsed.kind, parsed.title, etag,
+            # FOR SHARE espera o commit de quem está escrevendo a nota e lê o estado já gravado.
+            note = await conn.fetchrow(
+                "SELECT id::text AS id, library_id::text AS library_id, title, body, status, frontmatter::text AS frontmatter"
+                " FROM biblo.notes WHERE id = $1::uuid FOR SHARE",
+                note_id,
             )
-            await conn.execute("DELETE FROM chunks WHERE document_id = $1", doc_id)
+            if note is None:
+                return False
+            await conn.execute("DELETE FROM public.chunks WHERE note_id = $1::uuid", note_id)
+            if note["status"] != "ativa":
+                return True  # arquivada sai da busca; tags e links ficam como estão
+            chunks = build_chunks(note["title"], note["body"])
             await conn.executemany(
-                """
-                INSERT INTO chunks (document_id, ordinal, start_line, end_line, heading, text, embedding_model, embedding)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8::vector)
-                """,
-                [
-                    (doc_id, c.ordinal, c.start_line, c.end_line, c.heading, c.text,
-                     self.embedder.model_id if v else None, str(v) if v else None)
-                    for c, v in zip(parsed.chunks, vectors, strict=True)
-                ],
+                "INSERT INTO public.chunks (note_id, ordinal, start_line, end_line, heading, text)"
+                " VALUES ($1::uuid, $2, $3, $4, $5, $6)",
+                [(note_id, c.ordinal, c.start_line, c.end_line, c.heading, c.text) for c in chunks],
             )
-            await conn.execute("DELETE FROM links WHERE source_id = $1", doc_id)
-            await conn.executemany(
-                "INSERT INTO links (source_id, target_key) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-                [(doc_id, target) for target in parsed.links],
-            )
+            await self._derive_tags(conn, note)
+            await self._derive_links(conn, note)
+        self._attempts.pop(note_id, None)
         return True
 
+    async def _derive_tags(self, conn: asyncpg.Connection, note: asyncpg.Record) -> None:
+        frontmatter = json.loads(note["frontmatter"])
+        tags = collect_tags(frontmatter, header_fields(note["body"]))
+        await conn.execute("DELETE FROM biblo.note_tags WHERE note_id = $1::uuid", note["id"])
+        for tag in tags:
+            tag_id = await conn.fetchval(
+                "INSERT INTO biblo.tags (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+                tag,
+            )
+            await conn.execute("INSERT INTO biblo.note_tags VALUES ($1::uuid, $2) ON CONFLICT DO NOTHING", note["id"], tag_id)
+
+    async def _derive_links(self, conn: asyncpg.Connection, note: asyncpg.Record) -> None:
+        keys = extract_wikilinks(strip_code(note["body"]))
+        previous = {
+            r["target_key"]: r["target_note_id"]
+            for r in await conn.fetch(
+                "SELECT target_key, target_note_id FROM biblo.note_links WHERE source_note_id = $1::uuid", note["id"]
+            )
+        }
+        await conn.execute("DELETE FROM biblo.note_links WHERE source_note_id = $1::uuid", note["id"])
+        for key in keys:
+            target = await conn.fetchval(
+                "SELECT id FROM biblo.notes WHERE library_id = $1::uuid AND status = 'ativa' AND lower(slug) = $2"
+                " AND id <> $3::uuid ORDER BY created_at, id LIMIT 1",
+                note["library_id"],
+                key.rsplit("/", 1)[-1],
+                note["id"],
+            )
+            await conn.execute(
+                "INSERT INTO biblo.note_links (source_note_id, target_key, target_note_id) VALUES ($1::uuid, $2, $3)"
+                " ON CONFLICT DO NOTHING",
+                note["id"],
+                key,
+                target or previous.get(key),
+            )
+
     async def reconcile(self, force: bool = False) -> dict[str, int]:
-        """Compara disco e banco: indexa novos/alterados e remove órfãos."""
+        """Indexa as notas ativas sem chunks (`force`: todas) e tira da busca as arquivadas."""
         assert self.pool is not None
         self.state.status = "indexing"
-        on_disk: dict[str, Path] = {}
-        for item in self.libraries_root.rglob("*"):
-            rel = self._rel(item)
-            if rel and "/" in rel and item.is_file() and not item.is_symlink() and item.suffix.lower() in DOCUMENT_EXTENSIONS:
-                on_disk[rel] = item
         async with self.pool.acquire() as conn:
-            known = {r["path"] for r in await conn.fetch("SELECT path FROM documents")}
-            orphans = sorted(known - on_disk.keys())
-            if orphans:
-                await conn.execute("DELETE FROM documents WHERE path = ANY($1::text[])", orphans)
+            removed = await conn.fetchval(
+                "WITH d AS (DELETE FROM public.chunks c USING biblo.notes n WHERE c.note_id = n.id AND n.status <> 'ativa'"
+                " RETURNING 1) SELECT count(*) FROM d"
+            )
+            rows = await conn.fetch(
+                "SELECT n.id::text AS id FROM biblo.notes n WHERE n.status = 'ativa' AND ($1 OR NOT EXISTS"
+                " (SELECT 1 FROM public.chunks c WHERE c.note_id = n.id)) ORDER BY n.id",
+                force,
+            )
         changed = 0
-        for rel, path in sorted(on_disk.items()):
+        for row in rows:
             try:
-                data = path.read_bytes()
-                changed += await self.index_file(rel, data, compute_sha256(data), force=force)
+                changed += await self.index_note(row["id"])
             except Exception as exc:
-                self.state.last_error = f"{rel}: {exc}"
+                self.state.last_error = f"{row['id']}: {exc}"
         await self.refresh_counts()
         self.state.last_reconciliation = datetime.now(UTC).isoformat()
         self.state.status = "idle"
-        return {"scanned": len(on_disk), "reindexed": changed, "removed": len(orphans)}
-
-    async def check_embedding_space(self) -> None:
-        """Se o modelo de embeddings mudou, invalida vetores antigos (espaços incompatíveis)."""
-        assert self.pool is not None
-        async with self.pool.acquire() as conn:
-            row = await conn.fetchrow("SELECT embedding_provider, embedding_model FROM index_meta WHERE id = 1")
-            configured = (self.embedder.provider, self.embedder.model)
-            if row and (row["embedding_provider"], row["embedding_model"]) != configured:
-                await conn.execute(
-                    "UPDATE chunks SET embedding = NULL, embedding_model = NULL WHERE embedding_model IS DISTINCT FROM $1",
-                    self.embedder.model_id,
-                )
-                await conn.execute(
-                    "UPDATE index_meta SET embedding_provider = $1, embedding_model = $2, embedding_dim = $3, updated_at = now()",
-                    self.embedder.provider, self.embedder.model, self.embedder.dim,
-                )
+        return {"scanned": len(rows), "reindexed": changed, "removed": int(removed or 0)}
 
     async def embeddings_reconfigured(self) -> None:
-        """Chamado quando a configuração de embeddings muda: invalida vetores de outro modelo e recalcula todos."""
-        self.state.embedding_model = self.embedder.model_id if self.embedder.enabled else "desativado"
-        self.state.embeddings_error = None
-        if self.pool is None:
-            return
-        await self.check_embedding_space()
-        await self.refresh_counts()
-        if self.embedder.enabled:
-            self._tasks.append(asyncio.create_task(self._backfill_all()))
-
-    async def _backfill_all(self) -> None:
-        try:
-            while self.state.chunks_without_embedding and await self.backfill_embeddings():
-                pass
-        except EmbeddingsUnavailable as exc:
-            self.state.embeddings_error = str(exc)
-
-    async def _backfill_loop(self) -> None:
-        """Completa vetores faltantes quando o provedor de embeddings fica disponível."""
-        while True:
-            await asyncio.sleep(60)
-            if self.embedder.enabled and self.state.chunks_without_embedding:
-                try:
-                    await self.backfill_embeddings()
-                except EmbeddingsUnavailable as exc:
-                    self.state.embeddings_error = str(exc)
-
-    async def backfill_embeddings(self, limit: int = 256) -> int:
-        assert self.pool is not None
-        async with self.pool.acquire() as conn:
-            rows = await conn.fetch(
-                "SELECT id, heading, text FROM chunks WHERE embedding IS NULL ORDER BY id LIMIT $1", limit
-            )
-            done = 0
-            for i in range(0, len(rows), EMBED_BATCH):
-                batch = rows[i : i + EMBED_BATCH]
-                vectors = await self.embedder.embed([f"{r['heading']}\n{r['text']}" for r in batch])
-                await conn.executemany(
-                    "UPDATE chunks SET embedding = $2::vector, embedding_model = $3 WHERE id = $1",
-                    [(r["id"], str(v), self.embedder.model_id) for r, v in zip(batch, vectors, strict=True)],
-                )
-                done += len(batch)
-        self.state.embeddings_error = None
-        await self.refresh_counts()
-        return done
+        """Embeddings estão fora desta entrega (B9): só atualiza os contadores."""
+        if self.pool is not None:
+            await self.refresh_counts()
 
     async def refresh_counts(self) -> None:
         assert self.pool is not None
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
-                """
-                SELECT (SELECT count(*) FROM documents) AS docs,
-                       (SELECT count(*) FROM chunks) AS chunks,
-                       (SELECT count(*) FROM chunks WHERE embedding IS NULL) AS missing
-                """
+                "SELECT (SELECT count(DISTINCT note_id) FROM public.chunks) AS notes,"
+                " (SELECT count(*) FROM public.chunks) AS chunks,"
+                " (SELECT count(*) FROM public.chunks WHERE embedding IS NULL) AS missing"
             )
-        self.state.total_documents = row["docs"]
+        self.state.total_documents = row["notes"]
         self.state.total_chunks = row["chunks"]
         self.state.chunks_without_embedding = row["missing"]
 

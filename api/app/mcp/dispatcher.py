@@ -95,7 +95,9 @@ class McpDispatcher:
             msg = raw_message
 
         if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
-            return make_error(msg.get("id") if isinstance(msg, dict) else None, INVALID_REQUEST, "Requisição inválida (jsonrpc != 2.0)")
+            return make_error(
+                msg.get("id") if isinstance(msg, dict) else None, INVALID_REQUEST, "Requisição inválida (jsonrpc != 2.0)"
+            )
 
         req_id = msg.get("id")
         method = msg.get("method")
@@ -176,7 +178,7 @@ class McpDispatcher:
 
             # Encontra handler correspondente
             matched_handler = None
-            for tmpl, handler in self.resource_handlers.items():
+            for _tmpl, handler in self.resource_handlers.items():
                 if uri.startswith("biblo://"):
                     matched_handler = handler
                     break

@@ -79,7 +79,7 @@ if "pydantic" not in sys.modules:
         import pydantic  # noqa: F401
     except ImportError:
         _pydantic = types.ModuleType("pydantic")
-        _pydantic.field_validator = lambda *args, **kwargs: (lambda f: f)  # type: ignore[attr-defined]
+        _pydantic.field_validator = lambda *args, **kwargs: lambda f: f  # type: ignore[attr-defined]
         _pydantic.BaseModel = object  # type: ignore[attr-defined]
         sys.modules["pydantic"] = _pydantic
 
@@ -98,4 +98,3 @@ from app.mcp.dispatcher import McpDispatcher
 from app.mcp.protocol import MCP_PROTOCOL_VERSION, McpError
 
 __all__ = ["McpDispatcher", "McpError", "MCP_PROTOCOL_VERSION"]
-

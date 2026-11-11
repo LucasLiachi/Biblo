@@ -63,9 +63,7 @@ async def mcp_sse_endpoint(request: Request) -> StreamingResponse:
 
 
 @router.post("/messages", status_code=status.HTTP_202_ACCEPTED)
-async def mcp_messages_endpoint(
-    request: Request, session_id: str = Query(...)
-) -> Response:
+async def mcp_messages_endpoint(request: Request, session_id: str = Query(...)) -> Response:
     """Recebe comandos JSON-RPC do cliente e encaminha as respostas via canal SSE da sessão."""
     if session_id not in _active_sessions:
         return JSONResponse(
@@ -93,4 +91,3 @@ async def mcp_messages_endpoint(
             await queue.put(serialized)
 
     return Response(content="Accepted", status_code=status.HTTP_202_ACCEPTED)
-

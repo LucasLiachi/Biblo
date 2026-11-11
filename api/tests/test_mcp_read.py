@@ -1,173 +1,85 @@
-"""Testes unitários para ferramentas MCP de leitura e recursos biblo://."""
+"""MCP lendo do banco (KB-T06): listar, ler, buscar e contexto, por protocolo JSON-RPC e pelas funções."""
 
-import asyncio
 import json
-import shutil
-import tempfile
-import unittest
-from pathlib import Path
+from collections.abc import Iterator
+from typing import Any
 
-from app.mcp.dispatcher import McpDispatcher
-from app.mcp.protocol import INVALID_PARAMS
-from app.mcp.resources import read_resource_handler
-from app.mcp.tools_read import (
-    register_read_tools,
-    tool_get_context,
-    tool_list_libraries,
-    tool_read_note,
-    tool_search,
-    tool_tree,
-)
+import pytest
+from test_notes_support import Env, env_fixture, needs_db, template_db_fixture  # noqa: F401
+
+from app import db
+from app.mcp.protocol import INVALID_PARAMS, McpError
+from app.mcp.resources import parse_biblo_uri, read_resource_handler
+from app.mcp.stdio_server import create_configured_dispatcher
+from app.mcp.tools_read import tool_get_context, tool_read_note
+from app.services.indexer import Indexer, set_indexer
+
+pytestmark = needs_db
 
 
-class TestMcpReadTools(unittest.TestCase):
-    """Testa leitura, busca e navegação no acervo via ferramentas MCP."""
-
-    def setUp(self) -> None:
-        self.temp_dir = tempfile.mkdtemp(prefix="biblo_test_mcp_")
-        self.root = Path(self.temp_dir)
-
-        # Cria estrutura de teste:
-        # /Principal/
-        #   Notas/
-        #     Intro.md
-        #     Arquitetura.md
-        #   .oculto/
-        #     segredo.md
-        # /Secundaria/
-        #   Geral.md
-        self.lib_main = self.root / "Principal"
-        self.lib_sec = self.root / "Secundaria"
-        (self.lib_main / "Notas").mkdir(parents=True)
-        (self.lib_main / ".oculto").mkdir(parents=True)
-        self.lib_sec.mkdir(parents=True)
-
-        self.note_intro = self.lib_main / "Notas" / "Intro.md"
-        self.note_intro.write_text(
-            "# Introdução ao Biblo\n\nEste é o guia inicial. Veja [[Arquitetura]] para detalhes técnicos.\n",
-            encoding="utf-8",
-        )
-
-        self.note_arch = self.lib_main / "Notas" / "Arquitetura.md"
-        self.note_arch.write_text(
-            "# Arquitetura do Sistema\n\nBaseado em FastAPI e MCP. Conecta com [[Intro]].\n",
-            encoding="utf-8",
-        )
-
-        self.hidden_file = self.lib_main / ".oculto" / "segredo.md"
-        self.hidden_file.write_text("Não deve aparecer", encoding="utf-8")
-
-        self.note_sec = self.lib_sec / "Geral.md"
-        self.note_sec.write_text("# Geral\nNota secundária", encoding="utf-8")
-
-    def tearDown(self) -> None:
-        shutil.rmtree(self.temp_dir, ignore_errors=True)
-
-    def test_tool_list_libraries(self) -> None:
-        libs = asyncio.run(tool_list_libraries(self.root))
-        lib_names = [lib["name"] for lib in libs]
-        self.assertEqual(sorted(lib_names), ["Principal", "Secundaria"])
-
-    def test_tool_tree(self) -> None:
-        entries = asyncio.run(tool_tree("Principal", libraries_root=self.root))
-        paths = [e["path"] for e in entries]
-        self.assertIn("Principal/Notas", paths)
-        self.assertIn("Principal/Notas/Intro.md", paths)
-        self.assertIn("Principal/Notas/Arquitetura.md", paths)
-        # Itens ocultos não devem constar
-        self.assertNotIn("Principal/.oculto", paths)
-        self.assertNotIn("Principal/.oculto/segredo.md", paths)
-
-    def test_tool_read_note_valid(self) -> None:
-        res = asyncio.run(tool_read_note("Principal/Notas/Intro.md", libraries_root=self.root))
-        self.assertEqual(res["path"], "Principal/Notas/Intro.md")
-        self.assertEqual(res["title"], "Introdução ao Biblo")
-        self.assertEqual(res["kind"], "markdown")
-        self.assertTrue(len(res["etag"]) == 64)
-        self.assertIn("Este é o guia inicial", res["content"])
-
-    def test_tool_read_note_path_traversal_blocked(self) -> None:
-        with self.assertRaises(Exception) as ctx:
-            asyncio.run(tool_read_note("Principal/../../etc/passwd", libraries_root=self.root))
-        err_msg = str(ctx.exception).lower()
-        self.assertTrue("traversal" in err_msg or "não são permitidas" in err_msg or "relativa" in err_msg)
-
-        with self.assertRaises(Exception):
-            asyncio.run(tool_read_note("/etc/passwd", libraries_root=self.root))
-
-        with self.assertRaises(Exception):
-            asyncio.run(tool_read_note("Principal/Notas/\0segredo.md", libraries_root=self.root))
-
-    def test_tool_search_fallback(self) -> None:
-        res = asyncio.run(tool_search("Arquitetura", libraries_root=self.root))
-        self.assertEqual(res["mode"], "fallback_text")
-        results = res["results"]
-        self.assertTrue(len(results) >= 1)
-        hit_paths = [h["path"] for h in results]
-        # Tanto Intro (que cita [[Arquitetura]]) quanto Arquitetura.md devem casar
-        self.assertTrue(any("Arquitetura.md" in p for p in hit_paths))
-
-    def test_tool_get_context(self) -> None:
-        ctx = asyncio.run(tool_get_context("Principal/Notas/Intro.md", libraries_root=self.root))
-        self.assertEqual(ctx["doc"]["title"], "Introdução ao Biblo")
-        outgoing_targets = [o["target"] for o in ctx["outgoing"]]
-        self.assertIn("arquitetura", outgoing_targets)
-        graph_nodes = [n["id"] for n in ctx["graph"]["nodes"]]
-        self.assertIn("Principal/Notas/Intro.md", graph_nodes)
-        self.assertIn("arquitetura", graph_nodes)
-
-    def test_dispatcher_read_integration(self) -> None:
-        dispatcher = McpDispatcher()
-        register_read_tools(dispatcher, libraries_root=self.root)
-
-        # 1. tools/list inclui as 5 ferramentas de leitura
-        res = asyncio.run(dispatcher.dispatch({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
-        assert res is not None
-        tool_names = [t["name"] for t in res["result"]["tools"]]
-        self.assertIn("biblo_list_libraries", tool_names)
-        self.assertIn("biblo_tree", tool_names)
-        self.assertIn("biblo_read_note", tool_names)
-        self.assertIn("biblo_search", tool_names)
-        self.assertIn("biblo_get_context", tool_names)
-
-        # 2. tools/call biblo_read_note
-        call_res = asyncio.run(
-            dispatcher.dispatch({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": {"name": "biblo_read_note", "arguments": {"path": "Principal/Notas/Intro.md"}},
-            })
-        )
-        assert call_res is not None
-        self.assertFalse(call_res["result"]["isError"])
-        self.assertIn("Introdução ao Biblo", call_res["result"]["content"][0]["text"])
-
-    def test_resource_read(self) -> None:
-        dispatcher = McpDispatcher()
-        dispatcher.register_resource(
-            uri_template="biblo://{library}/{path}",
-            name="Documento Biblo",
-            description="Leitura de nota via URI biblo://",
-            mime_type="text/markdown",
-            handler=lambda uri: read_resource_handler(uri, libraries_root=self.root),
-        )
-
-        res = asyncio.run(
-            dispatcher.dispatch({
-                "jsonrpc": "2.0",
-                "id": 10,
-                "method": "resources/read",
-                "params": {"uri": "biblo://Principal/Notas/Intro.md"},
-            })
-        )
-        assert res is not None
-        self.assertNotIn("error", res)
-        contents = res["result"]["contents"]
-        self.assertEqual(len(contents), 1)
-        self.assertEqual(contents[0]["uri"], "biblo://Principal/Notas/Intro.md")
-        self.assertIn("Este é o guia inicial", contents[0]["text"])
+@pytest.fixture(name="mcp")
+async def mcp_fixture(env: Env, monkeypatch: pytest.MonkeyPatch) -> Iterator[Indexer]:
+    monkeypatch.setattr(db, "_pool", env.pool)
+    ix = Indexer(env.pool)
+    ix.debounce = 0
+    set_indexer(ix)
+    yield ix
+    set_indexer(None)
 
 
-if __name__ == "__main__":
-    unittest.main()
+async def call(name: str, **arguments: Any) -> dict[str, Any]:
+    msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+    res = await create_configured_dispatcher().dispatch(msg)
+    assert res is not None and "result" in res, res
+    return dict(res["result"])
+
+
+def payload(result: dict[str, Any]) -> Any:
+    assert result["isError"] is False, result
+    return json.loads(result["content"][0]["text"])
+
+
+async def test_list_read_and_search_return_notes_from_the_database(env: Env, mcp: Indexer) -> None:
+    body = "# Rede\nO roteador fica na sala.\n"
+    note = await env.create_note(slug="gateway", title="Gateway", body=body, frontmatter={"tags": ["infra"]})
+    await mcp.flush()
+
+    tools = await create_configured_dispatcher().dispatch({"jsonrpc": "2.0", "id": 0, "method": "tools/list"})
+    assert {"biblo_list_notes", "biblo_read_note", "biblo_search"} <= {t["name"] for t in tools["result"]["tools"]}  # type: ignore[index]
+
+    listed = payload(await call("biblo_list_notes", library="rascunhos"))
+    assert listed["total"] == 1 and listed["items"][0]["id"] == note["id"] and listed["items"][0]["tags"] == ["infra"]
+    assert payload(await call("biblo_list_libraries"))[0]["slug"] in {"rascunhos", "second-brain"}
+
+    read = payload(await call("biblo_read_note", note_id=note["id"]))
+    assert read["title"] == "Gateway" and read["content"].startswith("# Rede") and read["etag"] == '"1"'
+
+    found = payload(await call("biblo_search", query="ROTEADOR"))
+    assert [r["id"] for r in found["results"]] == [note["id"]] and "roteador" in found["results"][0]["snippet"]
+
+
+async def test_search_skips_archived_notes_and_validates_input(env: Env, mcp: Indexer) -> None:
+    note = await env.create_note(body="zeppelin")
+    await mcp.flush()
+    await env.pool.execute("UPDATE biblo.notes SET status = 'arquivada', archived_at = now() WHERE id = $1::uuid", note["id"])
+    await mcp.reconcile()
+    assert payload(await call("biblo_search", query="zeppelin"))["results"] == []
+    assert (await call("biblo_search", query="  "))["isError"] is True
+    assert (await call("biblo_read_note", note_id="nao-e-uuid"))["isError"] is True
+    missing = await call("biblo_read_note", note_id="00000000-0000-0000-0000-000000000000")
+    assert missing["isError"] is True and "não encontrada" in missing["content"][0]["text"]
+
+
+async def test_resource_and_context_read_from_the_database(env: Env, mcp: Indexer) -> None:
+    a = await env.create_note(slug="a", title="A", body="vai para [[b]]")
+    b = await env.create_note(slug="b", title="B", body="corpo de b")
+    await mcp.flush()
+    assert parse_biblo_uri(f"biblo://notes/{b['id']}") == b["id"]
+    with pytest.raises(McpError) as err:
+        parse_biblo_uri("biblo://Principal/x.md")
+    assert err.value.code == INVALID_PARAMS
+    assert await read_resource_handler(f"biblo://notes/{b['id']}") == "corpo de b"
+    ctx = await tool_get_context(b["id"])
+    assert [x["id"] for x in ctx["backlinks"]] == [a["id"]] and ctx["doc"]["title"] == "B"
+    assert {n["id"] for n in ctx["graph"]["nodes"]} == {a["id"], b["id"]}
+    assert (await tool_read_note(a["id"]))["revision"] == 1

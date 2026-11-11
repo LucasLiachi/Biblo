@@ -29,14 +29,14 @@ def create_configured_dispatcher(libraries_root: Path | None = None) -> McpDispa
     # Registra ferramentas de leitura e busca
     register_read_tools(dispatcher, libraries_root=libraries_root)
 
-    # Registra ferramentas de escrita e atomicidade
+    # Registra as ferramentas de escrita (desligadas, com mensagem clara)
     register_write_tools(dispatcher, libraries_root=libraries_root)
 
-    # Registra recurso de leitura biblo://{library}/{path}
+    # Registra recurso de leitura biblo://notes/{note_id}
     dispatcher.register_resource(
-        uri_template="biblo://{library}/{path}",
-        name="Documento Biblo",
-        description="Leitura do conteúdo textual de notas Markdown e diagramas Excalidraw.",
+        uri_template="biblo://notes/{note_id}",
+        name="Nota Biblo",
+        description="Leitura do corpo (Markdown) de uma nota do banco, pelo id.",
         mime_type="text/markdown",
         handler=lambda uri: read_resource_handler(uri, libraries_root=libraries_root),
     )
@@ -72,4 +72,3 @@ async def run_stdio_server(libraries_root: Path | None = None) -> None:
             break
         except Exception as e:
             log.exception("Erro inesperado no loop stdio: %s", e)
-
