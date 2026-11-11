@@ -68,15 +68,16 @@ async def ensure_vegapunk_client(pool: asyncpg.Pool, token_dir: Path) -> str:
     return await ensure_service_client(pool, token_dir, CLIENT_NAME, TOKEN_FILENAME, VEGAPUNK_SCOPES)
 
 
-async def ensure_service_clients(pool: asyncpg.Pool, token_dir: Path) -> dict[str, str]:
-    """Provisiona todos os clientes de serviço (``vegapunk`` e ``athena``); falha de um não impede o outro."""
+async def ensure_service_clients(pool: asyncpg.Pool, token_dir: Path, athena_token_dir: Path | None = None) -> dict[str, str]:
+    """Provisiona ``vegapunk`` (em ``token_dir``) e ``athena`` (em ``athena_token_dir``, diretório só dele: o Athena o monta
+    ``:ro`` e vê a rotação por ``os.replace`` sem reinício). Falha de um não impede o outro."""
     out: dict[str, str] = {}
-    for name, filename, scopes in (
-        (CLIENT_NAME, TOKEN_FILENAME, VEGAPUNK_SCOPES),
-        (ATHENA_CLIENT_NAME, ATHENA_TOKEN_FILENAME, ATHENA_SCOPES),
+    for name, filename, scopes, directory in (
+        (CLIENT_NAME, TOKEN_FILENAME, VEGAPUNK_SCOPES, token_dir),
+        (ATHENA_CLIENT_NAME, ATHENA_TOKEN_FILENAME, ATHENA_SCOPES, athena_token_dir or token_dir),
     ):
         try:
-            out[name] = await ensure_service_client(pool, token_dir, name, filename, scopes)
+            out[name] = await ensure_service_client(pool, directory, name, filename, scopes)
         except Exception as exc:
             log.error("Provisionamento do token de %s falhou (%s).", name, type(exc).__name__)
             out[name] = "falhou"

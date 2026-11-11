@@ -343,3 +343,13 @@ async def test_athena_token_reads_notes_search_but_cannot_write(pool: asyncpg.Po
         assert (await c.get("/api/v1/search", params={"q": "x"}, headers=h)).status_code == 200
         assert (await c.get("/api/v1/clients", headers=h)).status_code == 403
         assert (await c.post("/api/v1/notes", headers=h, json={})).status_code == 403
+
+
+async def test_athena_token_goes_to_dedicated_dir_without_vegapunk_token(pool: asyncpg.Pool, tmp_path: Path) -> None:
+    vdir, adir = tmp_path / "svc", tmp_path / "athena"
+    vdir.mkdir()
+    adir.mkdir()
+    result = await bootstrap_service.ensure_service_clients(pool, vdir, adir)
+    assert result == {"vegapunk": "provisionado", "athena": "provisionado"}
+    assert [p.name for p in adir.iterdir()] == ["athena.token"]
+    assert [p.name for p in vdir.iterdir()] == ["vegapunk.token"]
