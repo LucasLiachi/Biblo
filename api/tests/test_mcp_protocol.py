@@ -1,12 +1,11 @@
 """Testes unitários para o core do protocolo MCP e Dispatcher JSON-RPC 2.0."""
 
 import asyncio
-import json
 import unittest
+from typing import Any
 
 from app.mcp.dispatcher import McpDispatcher
 from app.mcp.protocol import (
-    INTERNAL_ERROR,
     INVALID_PARAMS,
     INVALID_REQUEST,
     MCP_PROTOCOL_VERSION,
@@ -14,7 +13,6 @@ from app.mcp.protocol import (
     PARSE_ERROR,
     SERVER_NAME,
     SERVER_VERSION,
-    McpError,
     format_tool_result,
     make_error,
     make_response,

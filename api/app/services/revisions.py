@@ -13,6 +13,7 @@ from typing import Any
 
 import asyncpg
 
+from app.services.indexer import get_indexer
 from app.services.notes_shared import (
     REVISION_COLUMNS,
     fetch_note,
@@ -72,6 +73,8 @@ async def add_revision(
     )
     if kind != "autosave":
         await compact_autosaves(conn, note_id)
+    if indexer := get_indexer():  # KB-T06: toda escrita de nota passa por aqui; o worker espera o commit
+        indexer.enqueue_notes(note_id)
     return int(row["number"])
 
 

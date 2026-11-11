@@ -78,7 +78,6 @@ class LLMGatewayClient:
         finally:
             await stream.close()
 
-
     async def _create(self, model: str, messages: list[dict[str, str]], metadata: dict[str, Any] | None):  # type: ignore[no-untyped-def]
         extra = {"metadata": metadata or {}} if self.send_metadata else None
         return await self._client.chat.completions.create(

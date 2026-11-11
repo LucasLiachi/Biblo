@@ -1,13 +1,32 @@
+import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.db import pool
 from app.middlewares.security import verify_session_token
 from app.services.embeddings import embeddings_client
 from app.services.library_fs import library_of
+from app.services.notes_deps import get_pool, require_read
+from app.services.notes_search import search_notes
 from app.services.parser import normalize_link_target
 from app.services.rag import hybrid_search
 
 router = APIRouter(prefix="/api", tags=["Busca"], dependencies=[Depends(verify_session_token)])
+# Busca das notas do banco (KB-T06): sessão humana ou token de serviço com escopo de leitura.
+v1_router = APIRouter(prefix="/api/v1", tags=["Busca"], dependencies=[Depends(require_read)])
+
+
+@v1_router.get("/search")
+async def search_v1(
+    q: str = Query(..., min_length=1, max_length=500),
+    library: str | None = Query(None, max_length=100),
+    area: str | None = Query(None, max_length=10),
+    subarea: str | None = Query(None, max_length=10),
+    limit: int = Query(10, ge=1, le=50),
+    db_pool: asyncpg.Pool = Depends(get_pool),
+) -> dict[str, object]:
+    async with db_pool.acquire() as conn:
+        items = await search_notes(conn, q, library=library, area=area, subarea=subarea, limit=limit)
+    return {"mode": "text", "items": items, "total": len(items)}
 
 
 def _require_pool():  # type: ignore[no-untyped-def]
@@ -49,7 +68,10 @@ async def links(path: str = Query(...)) -> dict[str, object]:
             WHERE (l.target_key = $2 OR l.target_key = $3) AND d.path <> $4 AND starts_with(d.path, $1 || '/')
             ORDER BY d.path
             """,
-            library, key, stem_key, path,
+            library,
+            key,
+            stem_key,
+            path,
         )
         outgoing = await conn.fetch(
             f"""
@@ -57,7 +79,8 @@ async def links(path: str = Query(...)) -> dict[str, object]:
             FROM links l JOIN documents d ON d.id = l.source_id
             WHERE d.path = $2 ORDER BY l.target_key
             """,
-            library, path,
+            library,
+            path,
         )
     return {
         "backlinks": [dict(r) for r in backlinks],
@@ -117,7 +140,10 @@ async def local_graph(
                 WHERE (l.target_key = $2 OR l.target_key = $3) AND d.path <> $4 AND starts_with(d.path, $1 || '/')
                 ORDER BY d.path
                 """,
-                library, d_key, d_stem, doc_path,
+                library,
+                d_key,
+                d_stem,
+                doc_path,
             )
             o_links = await conn.fetch(
                 f"""
@@ -125,7 +151,8 @@ async def local_graph(
                 FROM links l JOIN documents d ON d.id = l.source_id
                 WHERE d.path = $2 ORDER BY l.target_key
                 """,
-                library, doc_path,
+                library,
+                doc_path,
             )
             return [dict(b) for b in b_links], [dict(o) for o in o_links]
 
@@ -154,9 +181,7 @@ async def local_graph(
                 tp_str = str(target_path)
                 first_hop_paths.add(tp_str)
                 if tp_str not in nodes:
-                    target_row = await conn.fetchrow(
-                        "SELECT title, kind FROM documents WHERE path = $1", tp_str
-                    )
+                    target_row = await conn.fetchrow("SELECT title, kind FROM documents WHERE path = $1", tp_str)
                     nodes[tp_str] = {
                         "id": tp_str,
                         "path": tp_str,
@@ -201,9 +226,7 @@ async def local_graph(
                     if target_path:
                         tp_str = str(target_path)
                         if tp_str not in nodes:
-                            target_row = await conn.fetchrow(
-                                "SELECT title, kind FROM documents WHERE path = $1", tp_str
-                            )
+                            target_row = await conn.fetchrow("SELECT title, kind FROM documents WHERE path = $1", tp_str)
                             nodes[tp_str] = {
                                 "id": tp_str,
                                 "path": tp_str,
@@ -220,4 +243,3 @@ async def local_graph(
         "nodes": list(nodes.values()),
         "edges": edges,
     }
-

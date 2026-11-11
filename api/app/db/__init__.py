@@ -53,8 +53,10 @@ async def ensure_schema(conn: asyncpg.Connection) -> bool:
     current = await conn.fetchval("SELECT schema_version FROM public.index_meta WHERE id = 1")
     if current != INDEX_VERSION:
         async with conn.transaction():
-            # Só o índice derivado: chunks e links legados caem junto por FK; o schema biblo não é tocado.
-            await conn.execute("TRUNCATE public.documents CASCADE")
+            # Só o índice derivado: documents legados (chunks e links caem por FK) e os chunks das notas, que o
+            # indexador refaz no boot. Nada de TRUNCATE ... CASCADE: ele esvaziaria public.chunks inteira.
+            await conn.execute("DELETE FROM public.documents")
+            await conn.execute("DELETE FROM public.chunks WHERE note_id IS NOT NULL")
             await conn.execute("UPDATE public.index_meta SET schema_version = $1, updated_at = now() WHERE id = 1", INDEX_VERSION)
         rebuilt = True
     return rebuilt

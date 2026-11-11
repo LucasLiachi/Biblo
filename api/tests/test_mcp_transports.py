@@ -10,12 +10,10 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import app.mcp  # noqa: F401
-from app.mcp.dispatcher import McpDispatcher
 from app.mcp.protocol import MCP_PROTOCOL_VERSION
-from app.mcp.stdio_server import create_configured_dispatcher, run_stdio_server
+from app.mcp.stdio_server import run_stdio_server
 from app.routers.mcp_routes import (
     _active_sessions,
-    _dispatcher,
     mcp_messages_endpoint,
 )
 

@@ -1,5 +1,6 @@
 """Definições e tipos do protocolo MCP (Model Context Protocol) sobre JSON-RPC 2.0."""
 
+import json
 from typing import Any
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -53,9 +54,8 @@ def make_error(req_id: Any, code: int, message: str, data: Any = None) -> dict[s
 
 def format_tool_result(content: Any, is_error: bool = False) -> dict[str, Any]:
     """Formata o resultado de uma tool no padrão do MCP (content array de textos)."""
-    text = content if isinstance(content, str) else str(content)
+    text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, default=str)
     return {
         "content": [{"type": "text", "text": text}],
         "isError": is_error,
     }
-

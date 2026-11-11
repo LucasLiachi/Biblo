@@ -22,10 +22,10 @@ from app.routers.libraries import router as libraries_router
 from app.routers.mcp_routes import router as mcp_router
 from app.routers.notes import router as notes_router
 from app.routers.search import router as search_router
+from app.routers.search import v1_router as search_v1_router
 from app.routers.settings import router as settings_router
 from app.routers.taxonomy import router as taxonomy_router
 from app.services import auth, auth_session, bootstrap_service, llm_settings
-from app.services.embeddings import embeddings_client
 from app.services.indexer import Indexer, set_indexer
 
 log = logging.getLogger("biblo")
@@ -48,7 +48,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:  # API segue servindo as bibliotecas mesmo sem banco
         log.error("Banco indisponível (%s). Edição funciona; busca e chat ficam desativados.", exc)
         connection_pool = None
-    indexer = Indexer(settings.LIBRARIES_ROOT, connection_pool, embeddings_client)
+    indexer = Indexer(connection_pool)
     set_indexer(indexer)
     await indexer.start()
     yield
@@ -146,6 +146,7 @@ async def logout(request: Request) -> Response:
 
 app.include_router(files_router)
 app.include_router(search_router)
+app.include_router(search_v1_router)
 app.include_router(chat_router)
 app.include_router(settings_router)
 app.include_router(index_router)

@@ -1,139 +1,112 @@
-"""Ferramentas MCP de leitura, busca e contexto do Biblo."""
+"""Ferramentas MCP de leitura e busca do Biblo, lendo do banco (KB-T06).
 
-import json
+As notas moram em `biblo.notes`; a identificação é pelo `id` da nota (devolvido por listar e buscar). O ETag é o número
+da revisão atual entre aspas, o mesmo da API v1 (`If-Match`).
+"""
+
 from pathlib import Path
 from typing import Any
+from uuid import UUID
+
+import asyncpg
 
 # Importa app.mcp primeiro para inicializar shims de compatibilidade
 import app.mcp  # noqa: F401
-from app.mcp.protocol import INVALID_PARAMS, McpError
-from app.services.library_fs import (
-    ALLOWED_EXTENSIONS,
-    DOCUMENT_EXTENSIONS,
-    build_tree,
-    compute_file_etag,
-    document_kind,
-    is_hidden,
-    library_of,
-    list_libraries,
-    require_inside_library,
-    resolve_safe_path,
-)
-from app.services.parser import (
-    extract_wikilinks,
-    normalize_link_target,
-    parse_markdown,
-    strip_code,
-)
+from app import db
+from app.mcp.protocol import INTERNAL_ERROR, INVALID_PARAMS, McpError
+from app.services import notes_service
+from app.services.notes_search import search_notes
+from app.services.notes_shared import etag, fetch_note
 
-try:
-    from app.config import settings
-    DEFAULT_ROOT = settings.LIBRARIES_ROOT
-except Exception:
-    import os
-    DEFAULT_ROOT = Path(os.environ.get("LIBRARIES_ROOT", "/bibliotecas"))
-
-try:
-    from app.db import pool
-except Exception:
-    def pool():  # type: ignore[no-redef]
-        return None
-
-try:
-    from app.services.embeddings import embeddings_client
-except Exception:
-    embeddings_client = None
-
-try:
-    from app.services.rag import hybrid_search
-except Exception:
-    hybrid_search = None
+LIST_KEYS = ("id", "library_id", "slug", "title", "area", "subarea", "folder_path", "tags", "current_revision", "updated_at")
 
 
-def _get_root(custom_root: Path | None = None) -> Path:
-    return custom_root or DEFAULT_ROOT
+async def get_pool() -> asyncpg.Pool:
+    """Pool da API; no stdio (processo próprio) abre um a partir das variáveis de ambiente."""
+    try:
+        return await db.connect()
+    except Exception as exc:
+        raise McpError(INTERNAL_ERROR, f"Banco indisponível: {type(exc).__name__}") from exc
+
+
+def note_uuid(note_id: str) -> str:
+    try:
+        return str(UUID(str(note_id)))
+    except ValueError as exc:
+        raise McpError(
+            INVALID_PARAMS, f"'{note_id}' não é um id de nota válido (use o id de biblo_list_notes ou biblo_search)."
+        ) from exc
+
+
+async def load_note(note_id: str) -> dict[str, Any]:
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        try:
+            return await fetch_note(conn, note_uuid(note_id))
+        except Exception as exc:
+            if getattr(exc, "status_code", None) == 404:
+                raise McpError(INVALID_PARAMS, f"Nota '{note_id}' não encontrada.") from exc
+            raise
+
+
+def note_view(note: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": note["id"],
+        "library_id": note["library_id"],
+        "slug": note["slug"],
+        "title": note["title"],
+        "area": note["area"],
+        "subarea": note["subarea"],
+        "folder_path": note["folder_path"],
+        "status": note["status"],
+        "tags": note["tags"],
+        "frontmatter": note["frontmatter"],
+        "content": note["body"],
+        "etag": etag(note["current_revision"]),
+        "revision": note["current_revision"],
+        "kind": "markdown",
+    }
 
 
 async def tool_list_libraries(libraries_root: Path | None = None) -> list[dict[str, Any]]:
-    """Lista todas as bibliotecas disponíveis no Biblo."""
-    root = _get_root(libraries_root)
-    libs = list_libraries(root)
-    return [{"name": name, "path": name} for name in libs]
+    """Lista as bibliotecas do banco."""
+    pool = await get_pool()
+    rows = await pool.fetch("SELECT id::text AS id, slug, name, description FROM biblo.libraries ORDER BY slug")
+    return [dict(r) for r in rows]
 
 
-async def tool_tree(
-    library: str, folder: str | None = None, libraries_root: Path | None = None
-) -> list[dict[str, Any]]:
-    """Retorna a árvore de itens de uma biblioteca ou subpasta."""
-    root = _get_root(libraries_root)
-    if not library:
-        raise McpError(INVALID_PARAMS, "O parâmetro 'library' é obrigatório.")
-
-    target_rel = f"{library}/{folder.strip('/')}" if folder else library
-    try:
-        target_dir = resolve_safe_path(root, target_rel, must_exist=True, allow_dir=True)
-    except Exception as e:
-        detail = getattr(e, "detail", str(e))
-        raise McpError(INVALID_PARAMS, f"Caminho inválido: {detail}") from e
-
-    if not target_dir.is_dir():
-        raise McpError(INVALID_PARAMS, f"'{target_rel}' não é um diretório.")
-
-    entries: list[dict[str, Any]] = []
-    for item in target_dir.rglob("*"):
-        rel = item.relative_to(root).as_posix()
-        if is_hidden(rel) or item.is_symlink():
-            continue
-        if item.is_dir():
-            entries.append({
-                "path": rel,
-                "name": item.name,
-                "type": "directory",
-            })
-        elif item.is_file() and item.suffix.lower() in ALLOWED_EXTENSIONS:
-            entries.append({
-                "path": rel,
-                "name": item.name,
-                "type": "file",
-                "kind": document_kind(item),
-                "size": item.stat().st_size,
-                "updated_at": item.stat().st_mtime,
-            })
-
-    entries.sort(key=lambda e: (e["path"].count("/"), e["type"] == "file", e["path"].lower()))
-    return entries
+async def tool_list_notes(
+    library: str | None = None,
+    area: str | None = None,
+    subarea: str | None = None,
+    q: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+    libraries_root: Path | None = None,
+) -> dict[str, Any]:
+    """Lista notas ativas, com filtros opcionais (`library` é o slug ou o id; `q` filtra por título/slug)."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        library_id = None
+        if library:
+            library_id = await conn.fetchval("SELECT id::text FROM biblo.libraries WHERE slug = $1 OR id::text = $1", library)
+            if library_id is None:
+                raise McpError(INVALID_PARAMS, f"Biblioteca '{library}' não encontrada.")
+        page = await notes_service.list_notes(
+            conn,
+            library_id=library_id,
+            area=area,
+            subarea=subarea,
+            q=q,
+            limit=max(1, min(int(limit), 200)),
+            offset=max(0, int(offset)),
+        )
+    return {"items": [{k: item[k] for k in LIST_KEYS} for item in page["items"]], "total": page["total"]}
 
 
-async def tool_read_note(path: str, libraries_root: Path | None = None) -> dict[str, Any]:
-    """Lê o conteúdo integral e o ETag de um documento Markdown ou Excalidraw."""
-    root = _get_root(libraries_root)
-    try:
-        require_inside_library(path)
-        target = resolve_safe_path(root, path, must_exist=True, allow_dir=False)
-        if target.suffix.lower() not in DOCUMENT_EXTENSIONS:
-            raise McpError(INVALID_PARAMS, f"Arquivo '{path}' não é um documento suportado (.md, .excalidraw).")
-    except McpError:
-        raise
-    except Exception as e:
-        detail = getattr(e, "detail", str(e))
-        raise McpError(INVALID_PARAMS, f"Erro ao acessar nota '{path}': {detail}") from e
-
-    content = target.read_text(encoding="utf-8", errors="replace")
-    etag = compute_file_etag(target)
-    kind = document_kind(target) or "markdown"
-
-    title = target.stem
-    if kind == "markdown":
-        parsed = parse_markdown(content, fallback_title=target.stem)
-        title = parsed.title or target.stem
-
-    return {
-        "path": path,
-        "title": title,
-        "content": content,
-        "etag": etag,
-        "kind": kind,
-    }
+async def tool_read_note(note_id: str, libraries_root: Path | None = None) -> dict[str, Any]:
+    """Lê o conteúdo integral, os metadados e o ETag (revisão) de uma nota."""
+    return note_view(await load_note(note_id))
 
 
 async def tool_search(
@@ -141,253 +114,111 @@ async def tool_search(
     library: str | None = None,
     limit: int = 10,
     libraries_root: Path | None = None,
+    area: str | None = None,
 ) -> dict[str, Any]:
-    """Busca híbrida semântica e textual com degradação graciosa para filesystem."""
-    root = _get_root(libraries_root)
+    """Busca textual (sem acento) nas notas ativas, com trecho."""
     if not query or not query.strip():
         raise McpError(INVALID_PARAMS, "O parâmetro 'query' não pode ser vazio.")
-
-    # Tentativa 1: Busca RAG via PostgreSQL se disponível
-    p = pool()
-    if p is not None and hybrid_search is not None:
-        try:
-            async with p.acquire() as conn:
-                hits, mode = await hybrid_search(conn, query, embeddings_client, limit=limit, library=library)
-                return {
-                    "mode": mode,
-                    "results": [h.citation() for h in hits],
-                }
-        except Exception:
-            # Degrada para filesystem se o banco falhar
-            pass
-
-    # Tentativa 2: Degradação honesta para busca textual no filesystem
-    search_root = root / library if library else root
-    if not search_root.exists():
-        return {"mode": "fallback_text", "results": []}
-
-    results: list[dict[str, Any]] = []
-    q_lower = query.lower()
-    terms = q_lower.split()
-
-    for file_path in search_root.rglob("*"):
-        if len(results) >= limit:
-            break
-        rel = file_path.relative_to(root).as_posix()
-        if is_hidden(rel) or file_path.is_symlink() or file_path.suffix.lower() not in DOCUMENT_EXTENSIONS:
-            continue
-
-        try:
-            content = file_path.read_text(encoding="utf-8", errors="replace")
-        except Exception:
-            continue
-
-        lines = content.splitlines()
-        for idx, line in enumerate(lines, start=1):
-            line_lower = line.lower()
-            if any(term in line_lower for term in terms):
-                snippet = line.strip()
-                if len(snippet) > 200:
-                    snippet = snippet[:200] + "..."
-                results.append({
-                    "path": rel,
-                    "heading": None,
-                    "snippet": snippet,
-                    "start_line": idx,
-                    "end_line": idx,
-                    "rank": len(results) + 1,
-                })
-                if len(results) >= limit:
-                    break
-
-    return {"mode": "fallback_text", "results": results}
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        items = await search_notes(conn, query, library=library, area=area, limit=max(1, min(int(limit), 50)))
+    return {"mode": "text", "results": items}
 
 
-RESOLVE_IN_LIBRARY = """
-    SELECT t.path FROM documents t
-    WHERE t.link_key = $1 || '/' || {target} OR (starts_with(t.link_key, $1 || '/') AND t.link_key LIKE '%/' || {target})
-    ORDER BY (t.link_key = $1 || '/' || {target}) DESC, length(t.link_key) LIMIT 1
-"""
-
-
-async def tool_get_context(
-    path: str, depth: int = 1, libraries_root: Path | None = None
-) -> dict[str, Any]:
-    """Obtém contexto relacional completo de uma nota (conteúdo, backlinks, outgoing e grafo)."""
-    root = _get_root(libraries_root)
-    note_info = await tool_read_note(path, libraries_root=root)
-    content = note_info["content"]
-    library = library_of(path)
-
-    # Extrai links de saída a partir do texto
-    raw_outgoing_links = extract_wikilinks(strip_code(content))
-
-    p = pool()
-    if p is not None:
-        try:
-            key = normalize_link_target(path)[len(library) + 1 :]
-            stem_key = key.rsplit("/", 1)[-1]
-            async with p.acquire() as conn:
-                backlinks_rows = await conn.fetch(
-                    """
-                    SELECT DISTINCT d.path, d.title, d.kind FROM links l
-                    JOIN documents d ON d.id = l.source_id
-                    WHERE (l.target_key = $2 OR l.target_key = $3) AND d.path <> $4 AND starts_with(d.path, $1 || '/')
-                    ORDER BY d.path
-                    """,
-                    library, key, stem_key, path,
-                )
-                outgoing_rows = await conn.fetch(
-                    f"""
-                    SELECT l.target_key, ({RESOLVE_IN_LIBRARY.format(target="l.target_key")}) AS path
-                    FROM links l JOIN documents d ON d.id = l.source_id
-                    WHERE d.path = $2 ORDER BY l.target_key
-                    """,
-                    library, path,
-                )
-                center_row = await conn.fetchrow(
-                    "SELECT id, path, title, kind, link_key FROM documents WHERE path = $1",
-                    path,
-                )
-
-            backlinks = [dict(r) for r in backlinks_rows]
-            outgoing = [{"target": r["target_key"], "path": r["path"]} for r in outgoing_rows]
-
-            nodes: dict[str, Any] = {
-                path: {
-                    "id": path,
-                    "title": center_row["title"] if center_row else note_info["title"],
-                    "kind": center_row["kind"] if center_row else note_info["kind"],
-                    "isCenter": True,
-                }
-            }
-            edges: list[dict[str, Any]] = []
-
-            for bl in backlinks:
-                b_path = bl["path"]
-                if b_path not in nodes:
-                    nodes[b_path] = {
-                        "id": b_path,
-                        "title": bl.get("title") or b_path.rsplit("/", 1)[-1],
-                        "kind": bl.get("kind") or "markdown",
-                        "isCenter": False,
-                    }
-                edges.append({"source": b_path, "target": path})
-
-            for og in outgoing:
-                t_path = og["path"] or og["target"]
-                if t_path not in nodes:
-                    nodes[t_path] = {
-                        "id": t_path,
-                        "title": og["target"].rsplit("/", 1)[-1],
-                        "kind": "markdown",
-                        "isCenter": False,
-                    }
-                edges.append({"source": path, "target": t_path})
-
-            return {
-                "doc": note_info,
-                "backlinks": backlinks,
-                "outgoing": outgoing,
-                "graph": {"nodes": list(nodes.values()), "edges": edges},
-            }
-        except Exception:
-            pass
-
-    # Fallback local se o banco não estiver disponível
-    outgoing_local = [{"target": target, "path": None} for target in raw_outgoing_links]
-    nodes = {
-        path: {
-            "id": path,
-            "title": note_info["title"],
-            "kind": note_info["kind"],
-            "isCenter": True,
-        }
-    }
-    edges = []
-    for link in raw_outgoing_links:
-        nodes[link] = {
-            "id": link,
-            "title": link.rsplit("/", 1)[-1],
-            "kind": "markdown",
-            "isCenter": False,
-        }
-        edges.append({"source": path, "target": link})
-
+async def tool_get_context(note_id: str, libraries_root: Path | None = None) -> dict[str, Any]:
+    """Contexto relacional de uma nota: conteúdo, backlinks, links de saída e grafo local (1 salto)."""
+    note = await load_note(note_id)
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        backlinks = [
+            dict(r)
+            for r in await conn.fetch(
+                "SELECT n.id::text AS id, n.slug, n.title FROM biblo.note_links l JOIN biblo.notes n ON n.id = l.source_note_id"
+                " WHERE l.target_note_id = $1::uuid AND n.status = 'ativa' ORDER BY lower(n.title), n.id",
+                note["id"],
+            )
+        ]
+        outgoing = [
+            {"target": r["target_key"], "note_id": r["note_id"], "title": r["title"]}
+            for r in await conn.fetch(
+                "SELECT l.target_key, n.id::text AS note_id, n.title FROM biblo.note_links l"
+                " LEFT JOIN biblo.notes n ON n.id = l.target_note_id WHERE l.source_note_id = $1::uuid ORDER BY l.target_key",
+                note["id"],
+            )
+        ]
+    nodes: dict[str, dict[str, Any]] = {note["id"]: {"id": note["id"], "title": note["title"], "isCenter": True}}
+    edges: list[dict[str, str]] = []
+    for b in backlinks:
+        nodes.setdefault(b["id"], {"id": b["id"], "title": b["title"], "isCenter": False})
+        edges.append({"source": b["id"], "target": note["id"]})
+    for o in outgoing:
+        node_id = o["note_id"] or f"unresolved:{o['target']}"
+        nodes.setdefault(node_id, {"id": node_id, "title": o["title"] or o["target"], "isCenter": False})
+        edges.append({"source": note["id"], "target": node_id})
     return {
-        "doc": note_info,
-        "backlinks": [],
-        "outgoing": outgoing_local,
+        "doc": note_view(note),
+        "backlinks": backlinks,
+        "outgoing": outgoing,
         "graph": {"nodes": list(nodes.values()), "edges": edges},
-        "mode": "fallback_local",
     }
 
 
 def register_read_tools(dispatcher: Any, libraries_root: Path | None = None) -> None:
-    """Registra as ferramentas de leitura e recursos no dispatcher MCP."""
+    """Registra as ferramentas de leitura no dispatcher MCP (`libraries_root` ficou só por compatibilidade)."""
     dispatcher.register_tool(
         name="biblo_list_libraries",
-        description="Lista todas as bibliotecas de conhecimento disponíveis no Biblo.",
-        input_schema={
-            "type": "object",
-            "properties": {},
-        },
-        handler=lambda: tool_list_libraries(libraries_root),
+        description="Lista as bibliotecas de conhecimento do Biblo.",
+        input_schema={"type": "object", "properties": {}},
+        handler=tool_list_libraries,
     )
-
     dispatcher.register_tool(
-        name="biblo_tree",
-        description="Retorna a árvore de pastas e documentos de uma biblioteca do Biblo.",
+        name="biblo_list_notes",
+        description="Lista notas ativas do Biblo (id, título, área, subárea, tags). Use o id nas outras ferramentas.",
         input_schema={
             "type": "object",
             "properties": {
-                "library": {"type": "string", "description": "Nome da biblioteca."},
-                "folder": {"type": "string", "description": "Subpasta opcional para filtrar a listagem."},
+                "library": {"type": "string", "description": "Slug ou id da biblioteca."},
+                "area": {"type": "string", "description": "Código da área (ex: TEC)."},
+                "subarea": {"type": "string", "description": "Código da subárea (ex: IA)."},
+                "q": {"type": "string", "description": "Filtro por título ou slug."},
+                "limit": {"type": "integer", "description": "Máximo de notas (padrão 50)."},
+                "offset": {"type": "integer", "description": "Deslocamento da página."},
             },
-            "required": ["library"],
         },
-        handler=lambda library, folder=None: tool_tree(library, folder, libraries_root),
+        handler=tool_list_notes,
     )
-
     dispatcher.register_tool(
         name="biblo_read_note",
-        description="Lê o conteúdo completo e hash ETag de um documento Markdown ou Excalidraw.",
+        description="Lê o conteúdo completo, os metadados e o ETag (revisão atual) de uma nota pelo id.",
         input_schema={
             "type": "object",
-            "properties": {
-                "path": {"type": "string", "description": "Caminho relativo do documento (ex: 'Principal/Notas/Ideia.md')."},
-            },
-            "required": ["path"],
+            "properties": {"note_id": {"type": "string", "description": "Id da nota."}},
+            "required": ["note_id"],
         },
-        handler=lambda path: tool_read_note(path, libraries_root),
+        handler=tool_read_note,
     )
-
     dispatcher.register_tool(
         name="biblo_search",
-        description="Busca híbrida semântica e textual no acervo do Biblo com citações.",
+        description="Busca textual (sem distinção de acento) nas notas ativas do Biblo, com trecho.",
         input_schema={
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Texto ou pergunta a pesquisar."},
-                "library": {"type": "string", "description": "Biblioteca opcional para restringir a busca."},
+                "query": {"type": "string", "description": "Texto a pesquisar."},
+                "library": {"type": "string", "description": "Slug ou id da biblioteca, opcional."},
+                "area": {"type": "string", "description": "Código da área, opcional."},
                 "limit": {"type": "integer", "description": "Número máximo de resultados (padrão: 10)."},
             },
             "required": ["query"],
         },
-        handler=lambda query, library=None, limit=10: tool_search(query, library, limit, libraries_root),
+        handler=lambda query, library=None, limit=10, area=None: tool_search(query, library, limit, area=area),
     )
-
     dispatcher.register_tool(
         name="biblo_get_context",
-        description="Obtém o contexto relacional completo de uma nota (conteúdo, backlinks, links de saída e grafo local).",
+        description="Contexto relacional de uma nota: conteúdo, backlinks, links de saída e grafo local.",
         input_schema={
             "type": "object",
-            "properties": {
-                "path": {"type": "string", "description": "Caminho relativo da nota no Biblo."},
-                "depth": {"type": "integer", "description": "Profundidade de saltos no grafo (1 ou 2, padrão: 1)."},
-            },
-            "required": ["path"],
+            "properties": {"note_id": {"type": "string", "description": "Id da nota."}},
+            "required": ["note_id"],
         },
-        handler=lambda path, depth=1: tool_get_context(path, depth, libraries_root),
+        handler=tool_get_context,
     )
-
