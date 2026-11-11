@@ -133,3 +133,13 @@ Biblo/
 ## Licença
 
 [MIT](LICENSE).
+
+## Backup e restauração
+
+- **Exportar em Markdown** (sessão humana): `POST /api/v1/export` com `{"library": "<slug>"}` (ou sem corpo para todas) devolve um zip
+  com `knowledge/<AREA>/<SUBAREA>/<slug>.md` e `recursos/…`; arquivadas ficam em `_arquivadas/`. Reimporta com `python -m app.importer --from <pasta do zip>`.
+- **Backup do banco à mão:** `bash scripts/backup.sh` grava `backups/biblo-<data>.sql.gz` (pasta fora do Git; mantém os 14 mais recentes
+  e falha se o dump vier vazio). Usa as variáveis do próprio container `biblo_postgres`, não lê `.env`.
+- **Agendar no cron do host** (exemplo, não instalado): `0 3 * * * cd /caminho/para/AILab/Biblo && bash scripts/backup.sh >> backups/backup.log 2>&1`
+- **Restaurar:** `bash scripts/restore.sh [--dry-run] backups/biblo-<data>.sql.gz` restaura **só** num container descartável
+  `biblo_restore_test` (sem porta nem volume) e recusa `biblo_postgres`. Voltar dados ao banco real é decisão e ação do humano.
