@@ -310,3 +310,36 @@ async def test_provisioned_scopes_pass_publish_and_read_dependencies_but_not_wri
             assert (await c.delete("/api/v1/_kbt09/nota", headers=bearer)).status_code == 403
     finally:
         app.router.routes[:] = [r for r in app.router.routes if not getattr(r, "path", "").startswith("/api/v1/_kbt09")]
+
+
+async def test_athena_client_is_provisioned_with_read_only_scope_and_mode_600(pool: asyncpg.Pool, tmp_path: Path) -> None:
+    first = await bootstrap_service.ensure_service_clients(pool, tmp_path)
+    assert first == {"vegapunk": "provisionado", "athena": "provisionado"}
+    rows = {r["name"]: r for r in await _clients(pool)}
+    assert list(rows["athena"]["scopes"]) == bootstrap_service.ATHENA_SCOPES == ["ler"]
+    assert list(rows["vegapunk"]["scopes"]) == VEGAPUNK_SCOPES
+    f = tmp_path / "athena.token"
+    assert stat.S_IMODE(f.stat().st_mode) == 0o600
+    token = f.read_text().strip()
+    assert auth.verify_token(rows["athena"]["token_hash"], token) and token not in rows["athena"]["token_hash"]
+    assert token != (tmp_path / "vegapunk.token").read_text().strip()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["athena.token", "vegapunk.token"]
+    assert await bootstrap_service.ensure_service_clients(pool, tmp_path) == {"vegapunk": "inalterado", "athena": "inalterado"}
+
+
+async def test_athena_revoked_client_is_respected_and_does_not_touch_vegapunk(pool: asyncpg.Pool, tmp_path: Path) -> None:
+    await bootstrap_service.ensure_service_clients(pool, tmp_path)
+    old = (tmp_path / "athena.token").read_text()
+    await pool.execute("UPDATE biblo.api_clients SET active = false, revoked_at = now() WHERE name = 'athena'")
+    assert await bootstrap_service.ensure_service_clients(pool, tmp_path) == {"vegapunk": "inalterado", "athena": "revogado"}
+    assert (tmp_path / "athena.token").read_text() == old
+    assert [r["name"] for r in await _clients(pool) if r["active"]] == ["vegapunk"]
+
+
+async def test_athena_token_reads_notes_search_but_cannot_write(pool: asyncpg.Pool, tmp_path: Path) -> None:
+    await bootstrap_service.ensure_service_clients(pool, tmp_path)
+    h = {"Authorization": f"Bearer {(tmp_path / 'athena.token').read_text().strip()}"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as c:
+        assert (await c.get("/api/v1/search", params={"q": "x"}, headers=h)).status_code == 200
+        assert (await c.get("/api/v1/clients", headers=h)).status_code == 403
+        assert (await c.post("/api/v1/notes", headers=h, json={})).status_code == 403

@@ -30,6 +30,10 @@ log = logging.getLogger("biblo.bootstrap")
 
 CLIENT_NAME = "vegapunk"
 TOKEN_FILENAME = "vegapunk.token"
+# AK-T02: o Athena só lê a base (proxy somente leitura). Nunca `publicar` nem `escrever`.
+ATHENA_CLIENT_NAME = "athena"
+ATHENA_TOKEN_FILENAME = "athena.token"
+ATHENA_SCOPES = ["ler"]
 # "revisar" é um tipo de entrega (kind), não um escopo: o CHECK de biblo.api_clients só admite ler/publicar/escrever e
 # `publicar` cobre entregas de criar e revisar (§ 3.2). Nunca `escrever`: o Vegapunk não edita nem apaga notas direto.
 VEGAPUNK_SCOPES = ["ler", "publicar"]
@@ -61,20 +65,40 @@ def _file_matches(token: str | None, row: asyncpg.Record | None) -> bool:
 
 
 async def ensure_vegapunk_client(pool: asyncpg.Pool, token_dir: Path) -> str:
+    return await ensure_service_client(pool, token_dir, CLIENT_NAME, TOKEN_FILENAME, VEGAPUNK_SCOPES)
+
+
+async def ensure_service_clients(pool: asyncpg.Pool, token_dir: Path) -> dict[str, str]:
+    """Provisiona todos os clientes de serviço (``vegapunk`` e ``athena``); falha de um não impede o outro."""
+    out: dict[str, str] = {}
+    for name, filename, scopes in (
+        (CLIENT_NAME, TOKEN_FILENAME, VEGAPUNK_SCOPES),
+        (ATHENA_CLIENT_NAME, ATHENA_TOKEN_FILENAME, ATHENA_SCOPES),
+    ):
+        try:
+            out[name] = await ensure_service_client(pool, token_dir, name, filename, scopes)
+        except Exception as exc:
+            log.error("Provisionamento do token de %s falhou (%s).", name, type(exc).__name__)
+            out[name] = "falhou"
+    return out
+
+
+async def ensure_service_client(pool: asyncpg.Pool, token_dir: Path, client_name: str, filename: str, scopes: list[str]) -> str:
     """Devolve ``sem_diretorio`` | ``revogado`` | ``inalterado`` | ``provisionado`` | ``rotacionado``. Nunca loga o token."""
     token_dir = Path(token_dir)
     if not token_dir.is_dir():
         log.warning(
-            "Diretório do token de serviço (%s) não existe: Vegapunk sem token. O Biblo segue funcionando; "
+            "Diretório do token de serviço (%s) não existe: cliente %s sem token. O Biblo segue funcionando; "
             "crie o diretório no host e reinicie a API.",
             token_dir,
+            client_name,
         )
         return "sem_diretorio"
-    target = token_dir / TOKEN_FILENAME
+    target = token_dir / filename
     async with pool.acquire() as conn, conn.transaction():
         await conn.execute("SELECT pg_advisory_xact_lock($1)", _LOCK_KEY)
         row = await conn.fetchrow(
-            "SELECT id, token_prefix, token_hash, scopes, active FROM biblo.api_clients WHERE name = $1", CLIENT_NAME
+            "SELECT id, token_prefix, token_hash, scopes, active FROM biblo.api_clients WHERE name = $1", client_name
         )
         if row is not None and not row["active"] and await asyncio.to_thread(os.path.lexists, target):
             # Revogado a mão (as rotações automáticas renomeiam o antigo): respeita. Só reprovisiona se o humano
@@ -86,21 +110,21 @@ async def ensure_vegapunk_client(pool: asyncpg.Pool, token_dir: Path) -> str:
                 client_id=row["id"],
                 target_type="api_client",
                 target_id=str(row["id"]),
-                details={"nome": CLIENT_NAME, "token_prefix": row["token_prefix"]},
+                details={"nome": client_name, "token_prefix": row["token_prefix"]},
             )
             log.warning(
                 "O cliente %s está revogado e o arquivo do token (%s) existe: nada foi reprovisionado. "
                 "Apague o arquivo e reinicie a API para gerar um token novo.",
-                CLIENT_NAME,
+                client_name,
                 target,
             )
             return "revogado"
         current = await asyncio.to_thread(_read_token, target)
         if await asyncio.to_thread(_file_matches, current, row):
             assert row is not None
-            if sorted(row["scopes"]) == sorted(VEGAPUNK_SCOPES):
+            if sorted(row["scopes"]) == sorted(scopes):
                 return "inalterado"
-            await conn.execute("UPDATE biblo.api_clients SET scopes = $2 WHERE id = $1", row["id"], VEGAPUNK_SCOPES)
+            await conn.execute("UPDATE biblo.api_clients SET scopes = $2 WHERE id = $1", row["id"], scopes)
             await auth.audit(
                 conn,
                 actor="sistema",
@@ -108,7 +132,7 @@ async def ensure_vegapunk_client(pool: asyncpg.Pool, token_dir: Path) -> str:
                 client_id=row["id"],
                 target_type="api_client",
                 target_id=str(row["id"]),
-                details={"nome": CLIENT_NAME, "escopos": VEGAPUNK_SCOPES},
+                details={"nome": client_name, "escopos": scopes},
             )
             return "inalterado"
         issued = await asyncio.to_thread(auth.generate_token)
@@ -118,7 +142,7 @@ async def ensure_vegapunk_client(pool: asyncpg.Pool, token_dir: Path) -> str:
             await conn.execute(
                 "UPDATE biblo.api_clients SET active = false, revoked_at = COALESCE(revoked_at, now()), name = $2 WHERE id = $1",
                 row["id"],
-                f"{CLIENT_NAME}-revogado-{row['token_prefix']}",
+                f"{client_name}-revogado-{row['token_prefix']}",
             )
             if row["active"]:
                 await auth.audit(
@@ -128,14 +152,14 @@ async def ensure_vegapunk_client(pool: asyncpg.Pool, token_dir: Path) -> str:
                     client_id=row["id"],
                     target_type="api_client",
                     target_id=str(row["id"]),
-                    details={"nome": CLIENT_NAME, "token_prefix": row["token_prefix"], "motivo": "rotacao"},
+                    details={"nome": client_name, "token_prefix": row["token_prefix"], "motivo": "rotacao"},
                 )
         new = await conn.fetchrow(
             "INSERT INTO biblo.api_clients (name, token_prefix, token_hash, scopes) VALUES ($1, $2, $3, $4) RETURNING id",
-            CLIENT_NAME,
+            client_name,
             issued.prefix,
             issued.hash,
-            VEGAPUNK_SCOPES,
+            scopes,
         )
         assert new is not None
         await auth.audit(
@@ -145,9 +169,9 @@ async def ensure_vegapunk_client(pool: asyncpg.Pool, token_dir: Path) -> str:
             client_id=new["id"],
             target_type="api_client",
             target_id=str(new["id"]),
-            details={"nome": CLIENT_NAME, "escopos": VEGAPUNK_SCOPES, "token_prefix": issued.prefix, "rotacao": rotated},
+            details={"nome": client_name, "escopos": scopes, "token_prefix": issued.prefix, "rotacao": rotated},
         )
         # Última operação antes do commit (o audit já foi): se a gravação falhar, a transação desfaz e nada muda no banco.
         await asyncio.to_thread(write_secret_atomic, target, issued.token, replace=True)
-    log.warning("Token de serviço do %s %s em %s (modo 0600).", CLIENT_NAME, "rotacionado" if rotated else "provisionado", target)
+    log.warning("Token de serviço do %s %s em %s (modo 0600).", client_name, "rotacionado" if rotated else "provisionado", target)
     return "rotacionado" if rotated else "provisionado"
