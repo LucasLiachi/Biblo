@@ -48,6 +48,8 @@ x-api-env: &api-env
   SESSION_TOKEN_FILE: /data/.session-token
   # Token de serviço do Vegapunk: a API grava vegapunk.token neste diretório (ver volume do biblo_api).
   BIBLO_SERVICE_TOKEN_DIR: /run/biblo-service
+  # athena.token em diretório só dele (AK-T02): o Athena o monta :ro.
+  BIBLO_ATHENA_TOKEN_DIR: /run/biblo-athena
   # Só o biblo_web (nginx) pode informar o IP real do navegador: o limite de tentativas usa esse IP.
   FORWARDED_ALLOW_IPS: 172.31.61.10
 
@@ -93,6 +95,8 @@ services:
       # mesma pasta SÓ LEITURA. A pasta do host (AILab/secrets/biblo-service, dono 1000:1000) é criada fora deste
       # compose: Constitution § 2 e § 3 (sem depends_on entre composes). Sem a pasta, o Biblo sobe sem o Vegapunk.
       - ../secrets/biblo-service:/run/biblo-service:rw
+      # athena.token (escopo só `ler`): diretório dedicado, dono 1000:1000, criado no host. Sem ele, o Biblo sobe sem o token do Athena.
+      - ../secrets/biblo-athena:/run/biblo-athena:rw
       # Vault do Vegapunk para o importador (KB-T07): somente leitura, nada é escrito nele.
       #   docker compose exec biblo_api python -m app.importer --from /importar/second-brain --library second-brain [--apply]
       - ../Vegapunk/second-brain:/importar/second-brain:ro

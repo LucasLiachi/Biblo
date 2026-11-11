@@ -67,6 +67,8 @@ class Settings(BaseSettings):
 
     # Provisionamento do token de serviço do Vegapunk (KB-T09): diretório compartilhado com o ailab_vegapunk (leitura lá).
     BIBLO_SERVICE_TOKEN_DIR: Path = Path("/run/biblo-service")
+    # AK-T02: athena.token em diretório dedicado (só ele); o Athena monta o diretório :ro e vê a rotação sem reinício.
+    BIBLO_ATHENA_TOKEN_DIR: Path = Path("/run/biblo-athena")
 
     @field_validator("DB_PASSWORD")
     @classmethod
