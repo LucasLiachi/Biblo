@@ -76,10 +76,11 @@ legado é derivado e descartável: se `schema_version` difere de `INDEX_VERSION`
 
 ## Indexador (`api/app/services/indexer.py`)
 
-- **Na subida**: compara o disco com `documents.content_hash`, indexa novos e alterados e remove órfãos.
-- **Em execução**: watchdog (inotify, ou polling quando as bibliotecas estão em `9p`/`drvfs`/`virtiofs`/`fuse.grpcfuse` ou em
-  `/mnt/*` no WSL2). Só eventos de escrita entram na fila, com debounce de 0,8 s. A API também avisa o indexador a cada
-  gravação.
+- **Fonte**: as notas do banco (`biblo.notes`). Não há watcher de disco. Os chunks ficam em `public.chunks` por `note_id`.
+- **Escrita**: cada gravação de nota chama `enqueue_notes` dentro da transação; o worker espera o commit, aplica debounce e
+  reindexa (chunks, tags e links derivados).
+- **Reconcile** (`reconcile`, na subida e em `POST /api/index/rebuild`): indexa as notas ativas sem chunks (`force`: todas) e
+  remove da busca os chunks de notas arquivadas. `GET /api/index/status` informa estado, contagens e último erro.
 - **Parser** (`parser.py`):
   - Markdown: um chunk por seção, quebrado em ~1.500 caracteres. O frontmatter fica fora, e o `title:` do frontmatter
     ou o primeiro H1 vira o título.

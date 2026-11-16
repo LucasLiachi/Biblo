@@ -3,8 +3,8 @@
 # Biblo: Knowledge Studio local-first
 
 Notas em Markdown estilo Obsidian, diagramas e fluxos no Excalidraw e o chat **Pergunte para o Biblo**, que responde com base nos seus arquivos.
-Os materiais ficam em **bibliotecas**: pastas mestras em `./bibliotecas/`, cada uma dedicada a um assunto. Tudo roda
-em localhost, e os arquivos em disco são a única fonte da verdade.
+Os materiais ficam em **bibliotecas**, cada uma dedicada a um assunto. Tudo roda em localhost, e o banco Postgres é a
+fonte da verdade; `./bibliotecas/` serve só como origem de importação.
 
 ---
 
@@ -22,8 +22,8 @@ Garantias local-first:
 - **Autosave com proteção contra conflito**: grava 1,5 s depois da última edição, com `If-Match`. Se o arquivo mudou
   fora do Biblo (VS Code, `git pull`), aparece um modal para manter a sua versão, usar a do disco ou salvar uma cópia.
   Nada é sobrescrito em silêncio.
-- **Disco é a verdade**: o índice do Postgres é descartável e é reconstruído do disco no boot. Mudanças externas chegam
-  pelo watcher (inotify, com polling automático no WSL2 em `/mnt/*`).
+- **Banco é a verdade**: notas, revisões e anexos moram no Postgres (schema `biblo`); o índice de busca é derivado e
+  reconstruído pelo `reconcile`. `./bibliotecas/` só alimenta a importação.
 - **Degradação honesta**: sem Ollama, a busca funciona só por texto e o status avisa. Sem servidor de LLM, o chat
   mostra o erro. Nenhuma resposta, modelo ou arquivo é simulado.
 
