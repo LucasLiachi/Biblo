@@ -12,7 +12,6 @@ import { ConflictModal } from "./components/ConflictModal";
 import { ConfirmDialog, PromptDialog, type ConfirmRequest, type PromptRequest } from "./components/Dialog";
 import { DocumentTabs } from "./components/DocumentTabs";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { MarkdownEditor } from "./components/MarkdownEditor";
 import { KnowledgeTools, NOTE_TOOLS, type KnowledgeTool } from "./components/KnowledgeTools";
 import { LibraryTree, type LibraryActions } from "./components/LibraryTree";
 import { NoteWorkspace, readSplitMode, writeSplitMode } from "./components/NoteWorkspace";
@@ -21,11 +20,10 @@ import { Login } from "./components/Login";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { clearPendingConflicts, type UseSaveResult } from "./hooks/useSave";
 import { createReloadGate } from "./lib/reloadGate";
-import { findNoteByPath, pathOfNote } from "./lib/notePaths";
+import { pathOfNote } from "./lib/notePaths";
 import { useSession } from "./hooks/useSession";
 import {
   baseName,
-  insideLibrary,
   joinPath,
   kindOf,
   libraryOf,
@@ -285,7 +283,7 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
   const currentLibrary = activePath ? libraryOf(activePath) : (libraries[0] ?? null);
 
   // ---------- Notas do banco (API v1) ----------
-  // Markdown aberto: procura a nota no banco; sem nota (ou API fora do contrato), edita como arquivo.
+  // Markdown aberto: acha a nota pelo mapa da árvore (caminho -> id). Sem nota no banco não há editor de arquivo.
   const activeMarkdownPath = useMemo(() => {
     const d = docs.find((x) => x.path === activePath);
     return d?.kind === "markdown" ? d.path : null;
@@ -294,7 +292,7 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
     const path = activeMarkdownPath;
     if (!path || path in noteIds) return;
     let alive = true;
-    void findNoteByPath(apiV1, path).then((n) => alive && setNoteIds((prev) => (path in prev ? prev : { ...prev, [path]: n?.id ?? null })));
+    void api.noteIdOf(path).then((id) => alive && setNoteIds((prev) => (path in prev ? prev : { ...prev, [path]: id })));
     return () => {
       alive = false;
     };
@@ -457,30 +455,6 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
     [currentLibrary, newLibrary, openPath, refreshTree],
   );
 
-  /** [[alvo]]: resolve dentro da biblioteca do documento ativo; sem índice, procura pelo nome; se não existir, oferece criar. */
-  const openLink = useCallback(
-    async (target: string) => {
-      const clean = stripExtension(target.trim());
-      const library = activePath ? libraryOf(activePath) : currentLibrary;
-      if (!library) return;
-      let path: string | null = null;
-      try {
-        path = await api.resolveLink(clean, library);
-      } catch {
-        const lower = clean.toLowerCase();
-        const docs = entries.filter((e) => e.type === "file" && e.kind !== "asset" && libraryOf(e.path) === library);
-        path =
-          docs.find((e) => stripExtension(insideLibrary(e.path)).toLowerCase() === lower)?.path ??
-          docs.find((e) => stripExtension(e.name).toLowerCase() === lower.split("/").pop())?.path ??
-          null;
-      }
-      if (path) return openPath(path);
-      const folder = clean.includes("/") ? joinPath(library, parentOf(clean)) : activePath ? parentOf(activePath) : library;
-      createDocument(folder, "markdown", baseName(clean));
-    },
-    [activePath, createDocument, currentLibrary, entries, openPath],
-  );
-
   const closeDoc = useCallback(
     async (path: string) => {
       const doc = docsRef.current.find((d) => d.path === path);
@@ -511,6 +485,18 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
       setDocs((prev) => prev.map((d) => ({ ...d, path: remapPath(d.path, source, finalPath), name: baseName(remapPath(d.path, source, finalPath)) })));
       setNoteIds((prev) => Object.fromEntries(Object.entries(prev).map(([k, v]) => [remapPath(k, source, finalPath), v])));
       setActivePath((p) => (p ? remapPath(p, source, finalPath) : p));
+      // mover/renomear gera revisão nova: o etag dos documentos afetados acompanha.
+      await Promise.all(
+        affected.map(async (old) => {
+          const now = remapPath(old, source, finalPath);
+          try {
+            const { etag } = await api.readFile(now);
+            patchDoc(now, (d) => ({ ...d, etag }));
+          } catch {
+            /* o documento some da árvore na próxima atualização */
+          }
+        }),
+      );
       await refreshTree();
     },
     [flushAll, refreshTree],
@@ -520,7 +506,6 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
     open: (path) => void openPath(path),
     newLibrary,
     newNote: (folder) => createDocument(folder, "markdown"),
-    newDiagram: (folder) => createDocument(folder, "diagram"),
     newFolder: (folder) =>
       setPrompt({
         title: "Nova pasta",
@@ -551,12 +536,12 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
     },
     remove: (entry) =>
       setConfirm({
-        title: entry.type === "directory" ? "Excluir pasta" : "Excluir arquivo",
+        title: entry.type === "directory" ? "Excluir pasta" : "Arquivar nota",
         message:
           entry.type === "directory"
-            ? `Excluir "${entry.path}" e tudo o que está dentro dela? Tudo vai para a pasta .lixeira da biblioteca e pode ser recuperado pelo disco.`
-            : `Excluir "${entry.path}"? O arquivo vai para a pasta .lixeira da biblioteca e pode ser recuperado pelo disco.`,
-        confirmLabel: "Excluir",
+            ? `Excluir a pasta "${entry.path}"? Só pastas vazias (sem notas, nem arquivadas) podem ser excluídas; se houver conteúdo, nada é alterado.`
+            : `Arquivar "${entry.path}"? A nota sai da árvore, mas continua no banco com o histórico e pode ser restaurada.`,
+        confirmLabel: entry.type === "directory" ? "Excluir" : "Arquivar",
         danger: true,
         onConfirm: async () => {
           if (entry.type === "directory") await api.deleteFolder(entry.path, true);
@@ -850,16 +835,9 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
                 onState={setNoteState}
               />
             ) : (
-              <MarkdownEditor
-                key={activeDoc.path}
-                doc={activeDoc}
-                entries={entries}
-                theme={theme}
-                jumpTo={jump}
-                onChange={handleChange}
-                onOpenLink={(t) => void openLink(t)}
-                onOpenPath={(p) => void openPath(p)}
-              />
+              <div className="workspace-empty" role="alert">
+                Esta nota não está no banco do Biblo. Atualize a árvore ou abra outra nota.
+              </div>
             )}
             </ErrorBoundary>
           </div>

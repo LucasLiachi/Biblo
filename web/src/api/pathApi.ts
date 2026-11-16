@@ -7,7 +7,17 @@ import type { LibraryEntry, LinksInfo, LocalGraphData } from "../types";
 import { baseName, joinPath, parentOf, stripExtension } from "../lib/paths";
 import { parseNoteText, serializeNote } from "../lib/noteText";
 import { ApiError, ConflictError } from "./errorsLegacy";
-import { ApiV1Error, ConflictError as ConflictErrorV1, type ApiV1, type Library, type LibraryTree, type Note, type TreeFolder } from "./v1";
+import { ApiV1Error, type Frontmatter, ConflictError as ConflictErrorV1, type ApiV1, type Library, type LibraryTree, type Note, type TreeFolder } from "./v1";
+
+const sortKeys = (v: unknown): unknown =>
+  Array.isArray(v)
+    ? v.map(sortKeys)
+    : v && typeof v === "object"
+      ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortKeys((v as Record<string, unknown>)[k])]))
+      : v;
+
+const slugify = (name: string) =>
+  name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 
 const notFound = (what: string) => new ApiError(404, `${what} não encontrado.`);
 
@@ -58,6 +68,7 @@ export function createPathApi(v1: ApiV1, base = "/api/v1") {
       folderIds.clear();
       noteIds.clear();
       notePaths.clear();
+      attachmentIds.clear();
       const out: LibraryEntry[] = [];
       for (const lib of list) {
         const t = await v1.libraries.tree(lib.id);
@@ -98,7 +109,8 @@ export function createPathApi(v1: ApiV1, base = "/api/v1") {
     return id;
   }
 
-  const etagOf = (n: Pick<Note, "current_revision">) => String(n.current_revision);
+  /** ETag opaco `<id>:<revisão>`: a gravação vai para a nota do etag, mesmo que o caminho passe a apontar para outra. */
+  const etagOf = (n: Pick<Note, "id" | "current_revision">) => `${n.id}:${n.current_revision}`;
   const asText = (n: Note) => serializeNote(n.frontmatter, n.body);
 
   async function run<T>(fn: () => Promise<T>): Promise<T> {
@@ -115,10 +127,19 @@ export function createPathApi(v1: ApiV1, base = "/api/v1") {
     },
 
     async createLibrary(name: string): Promise<string> {
-      return run(async () => (await v1.libraries.create({ slug: name, name })).slug);
+      return run(async () => (await v1.libraries.create({ slug: slugify(name), name: name.trim() })).slug);
     },
 
     tree,
+
+    /** Id da nota do caminho (mapa da árvore); `null` se não existe. */
+    async noteIdOf(path: string): Promise<string | null> {
+      try {
+        return await noteId(path);
+      } catch {
+        return null;
+      }
+    },
 
     async readFile(path: string): Promise<{ content: string; etag: string }> {
       return run(async () => {
@@ -150,13 +171,21 @@ export function createPathApi(v1: ApiV1, base = "/api/v1") {
 
     async saveFile(path: string, content: string, etag: string): Promise<string> {
       try {
-        const id = await noteId(path);
+        const sep = etag.lastIndexOf(":");
+        const id = etag.slice(0, sep);
+        const revision = Number(etag.slice(sep + 1));
+        if (sep < 0 || !id || Number.isNaN(revision)) throw new ApiError(400, "ETag inválido: reabra a nota.");
         const parsed = parseNoteText(content);
-        const note = await v1.notes.update(id, { frontmatter: parsed.frontmatter, body: parsed.body }, Number(etag), { type: "autosave" });
+        const patch: { body: string; frontmatter?: Frontmatter } = { body: parsed.body };
+        // O frontmatter só vai se o bloco mudou em relação ao banco (evita regravar metadados sem querer).
+        const current = await v1.notes.get(id);
+        if (JSON.stringify(sortKeys(parsed.frontmatter)) !== JSON.stringify(sortKeys(current.frontmatter))) patch.frontmatter = parsed.frontmatter;
+        const note = await v1.notes.update(id, patch, revision, { type: "autosave" });
+        notePaths.set(note.id, notePaths.get(note.id) ?? path);
         return etagOf(note);
       } catch (err) {
         if (err instanceof ConflictErrorV1 && err.current) {
-          throw new ConflictError(serializeNote(err.current.frontmatter, err.current.body), String(err.current.number));
+          throw new ConflictError(serializeNote(err.current.frontmatter, err.current.body), `${err.current.note_id}:${err.current.number}`);
         }
         return wrap(err);
       }
@@ -204,21 +233,21 @@ export function createPathApi(v1: ApiV1, base = "/api/v1") {
       });
     },
 
-    /** Recursivo: arquiva as notas da pasta e apaga as subpastas, da mais funda para a raiz (se o banco recusar, o erro sobe). */
-    async deleteFolder(path: string, recursive: boolean): Promise<void> {
+    /**
+     * Só apaga árvore de pastas vazias. Recarrega a árvore antes; se houver nota (mesmo arquivada) dentro,
+     * recusa sem mexer em nada.
+     */
+    async deleteFolder(path: string, _recursive: boolean): Promise<void> {
       await run(async () => {
+        await tree();
         const id = await folderId(path);
         if (!id) throw notFound(path);
-        if (recursive) {
-          const inside = (p: string) => p.startsWith(`${path}/`);
-          for (const [p, nid] of [...noteIds]) {
-            if (!inside(p)) continue;
-            const note = await v1.notes.get(nid);
-            await v1.notes.archive(nid, note.current_revision);
-          }
-          const subs = [...folderIds].filter(([p]) => inside(p)).sort((a, b) => b[0].length - a[0].length);
-          for (const [, fid] of subs) await v1.folders.delete(fid);
-        }
+        const inside = (p: string) => p.startsWith(`${path}/`);
+        const notes = [...noteIds.keys()].filter(inside).length;
+        if (notes > 0)
+          throw new ApiError(409, `A pasta tem ${notes} nota${notes > 1 ? "s" : ""} (mesmo arquivadas). Mova ou apague o conteúdo antes; nada foi alterado.`);
+        const subs = [...folderIds].filter(([p]) => inside(p)).sort((a, b) => b[0].length - a[0].length);
+        for (const [, fid] of subs) await v1.folders.delete(fid);
         await v1.folders.delete(id);
       });
     },

@@ -33,7 +33,7 @@ describe("camada caminho -> id sobre a v1", () => {
     const { content, etag } = await api.readFile(file.path);
     const note = mock.db.notes.find((n) => `${n.slug}.md` === file.name)!;
     expect(content).toContain(note.body.slice(0, 20));
-    expect(etag).toBe(String(note.current_revision));
+    expect(etag).toBe(`${note.id}:${note.current_revision}`);
   });
 
   it("criar + salvar: If-Match com a revisão; 409 vira ConflictError com o conteúdo deles", async () => {
@@ -41,7 +41,7 @@ describe("camada caminho -> id sobre a v1", () => {
     const created = await api.createFile("rascunhos/ideias-novas.md", "# Novas\n\ncorpo");
     expect(created.path).toBe("rascunhos/ideias-novas.md");
     const etag2 = await api.saveFile(created.path, "# Novas\n\ncorpo 2", created.etag);
-    expect(Number(etag2)).toBeGreaterThan(Number(created.etag));
+    expect(Number(etag2.split(":")[1])).toBeGreaterThan(Number(created.etag.split(":")[1]));
     const err = await api.saveFile(created.path, "# Novas\n\nminha", created.etag).catch((e) => e);
     expect(err).toBeInstanceOf(ConflictError);
     expect(err.theirs).toContain("corpo 2");
@@ -93,5 +93,72 @@ describe("camada caminho -> id sobre a v1", () => {
     const err = await api.readFile("second-brain/nao-existe.md").catch((e) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect(err.status).toBe(404);
+  });
+});
+
+describe("camada caminho -> id: correções da rodada 2", () => {
+  it("saveFile só envia frontmatter se o bloco mudou (e preserva tipos)", async () => {
+    const tree = await api.tree();
+    const rag = mock.db.notes.find((n) => n.id === FIXTURE_IDS.rag)!;
+    const path = tree.find((e) => e.name === `${rag.slug}.md`)!.path;
+    const { content, etag } = await api.readFile(path);
+    const before = JSON.stringify(rag.frontmatter);
+    mock.calls.length = 0;
+    await api.saveFile(path, content.replace(/\n---\n[\s\S]*$/, (m) => m) + "\nmais", etag);
+    const patch = mock.calls.find((c) => c.method === "PATCH")!;
+    expect(patch.body.frontmatter).toBeUndefined();
+    expect(JSON.stringify(mock.db.notes.find((n) => n.id === rag.id)!.frontmatter)).toBe(before);
+  });
+
+  it("etag é <id>:<rev> e grava na nota do etag, não na do caminho atual", async () => {
+    await api.tree();
+    const a = await api.createFile("rascunhos/a1.md", "# A1\n");
+    expect(a.etag).toMatch(/^.+:\d+$/);
+    const b = await api.createFile("rascunhos/b1.md", "# B1\n");
+    // o caminho a1 passa a apontar para a nota b1
+    await api.move("rascunhos/a1.md", "rascunhos/a2.md");
+    const etagA = (await api.readFile("rascunhos/a2.md")).etag;
+    await api.move("rascunhos/b1.md", "rascunhos/a1.md");
+    await api.saveFile("rascunhos/a1.md", "# editado\n", etagA);
+    const noteA = mock.db.notes.find((n) => n.slug === "a2")!;
+    const noteB = mock.db.notes.find((n) => n.slug === "a1")!;
+    expect(noteA.body).toContain("editado");
+    expect(noteB.body).not.toContain("editado");
+    expect(b.etag).toBeTruthy();
+  });
+
+  it("excluir pasta com nota (mesmo arquivada): recusa sem mexer em nada", async () => {
+    await api.tree();
+    await api.createFolder("rascunhos/cheia");
+    const f = await api.createFile("rascunhos/cheia/n.md", "# N\n");
+    const err = await api.deleteFolder("rascunhos/cheia", true).catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.message).toMatch(/nota/i);
+    expect(mock.db.notes.find((n) => n.slug === "n")!.status).toBe("ativa");
+    await api.deleteFile(f.path);
+    const err2 = await api.deleteFolder("rascunhos/cheia", true).catch((e) => e);
+    expect(err2).toBeInstanceOf(ApiError);
+    expect(mock.db.folders.some((x) => x.name === "cheia")).toBe(true);
+  });
+
+  it("excluir árvore de pastas vazias funciona", async () => {
+    await api.tree();
+    await api.createFolder("rascunhos/p");
+    await api.createFolder("rascunhos/p/q");
+    await api.deleteFolder("rascunhos/p", true);
+    expect((await api.tree()).map((e) => e.path)).not.toContain("rascunhos/p");
+  });
+
+  it("createLibrary normaliza o nome para slug", async () => {
+    expect(await api.createLibrary("Minha Biblioteca Ação")).toBe("minha-biblioteca-acao");
+    expect(mock.db.libraries.find((l) => l.slug === "minha-biblioteca-acao")!.name).toBe("Minha Biblioteca Ação");
+  });
+
+  it("noteIdOf: acha pelo mapa da árvore (sem busca por slug)", async () => {
+    const tree = await api.tree();
+    const rag = mock.db.notes.find((n) => n.id === FIXTURE_IDS.rag)!;
+    const path = tree.find((e) => e.name === `${rag.slug}.md`)!.path;
+    expect(await api.noteIdOf(path)).toBe(rag.id);
+    expect(await api.noteIdOf("rascunhos/nao-existe.md")).toBeNull();
   });
 });
