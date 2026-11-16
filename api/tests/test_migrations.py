@@ -359,8 +359,10 @@ async def test_database_newer_than_code_is_refused(connect: Connect, tmp_path: P
 async def test_failed_migration_rolls_back_whole_file(connect: Connect, tmp_path: Path) -> None:
     conn = await connect()
     (tmp_path / "0001_um.sql").write_text("CREATE TABLE public.t1 (id int); SELECT 1/0;", encoding="utf-8")
-    with pytest.raises(asyncpg.DivisionByZeroError):
+    # Erro de SQL vira MigrationError (a API não sobe com migração falha, KB-T08); a causa original fica em __cause__.
+    with pytest.raises(migrator.MigrationError) as exc_info:
         await migrator.migrate(conn, migrator.load_migrations(tmp_path))
+    assert isinstance(exc_info.value.__cause__, asyncpg.DivisionByZeroError)
     assert await conn.fetchval("SELECT to_regclass('public.t1')") is None
     assert await _versions(conn) == []
 
