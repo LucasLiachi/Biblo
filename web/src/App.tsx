@@ -1,4 +1,4 @@
-import { FilePlus2, LibraryBig, LogOut, Workflow } from "lucide-react";
+import { FilePlus2, LibraryBig, LogOut } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ApiError, ConflictError, api, forgetSession } from "./api/client";
@@ -292,9 +292,19 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
     const path = activeMarkdownPath;
     if (!path || path in noteIds) return;
     let alive = true;
-    void api.noteIdOf(path).then((id) => alive && setNoteIds((prev) => (path in prev ? prev : { ...prev, [path]: id })));
+    let timer: number | undefined;
+    const attempt = (left: number) =>
+      void api
+        .noteIdOf(path)
+        .then((id) => alive && setNoteIds((prev) => (path in prev ? prev : { ...prev, [path]: id })))
+        .catch(() => {
+          // Erro de rede não fixa `null`: tenta de novo em alguns segundos.
+          if (alive && left > 0) timer = window.setTimeout(() => attempt(left - 1), 3000);
+        });
+    attempt(5);
     return () => {
       alive = false;
+      window.clearTimeout(timer);
     };
   }, [activeMarkdownPath, noteIds]);
   const activeNoteId = activePath ? (noteIds[activePath] ?? null) : null;
@@ -539,7 +549,7 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
         title: entry.type === "directory" ? "Excluir pasta" : "Arquivar nota",
         message:
           entry.type === "directory"
-            ? `Excluir a pasta "${entry.path}"? Só pastas vazias (sem notas, nem arquivadas) podem ser excluídas; se houver conteúdo, nada é alterado.`
+            ? `Excluir a pasta "${entry.path}"? Pastas vazias podem ser removidas. A exclusão é recusada se houver nota (mesmo arquivada), anexo ou entrega.`
             : `Arquivar "${entry.path}"? A nota sai da árvore, mas continua no banco com o histórico e pode ser restaurada.`,
         confirmLabel: entry.type === "directory" ? "Excluir" : "Arquivar",
         danger: true,
@@ -778,9 +788,6 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
                       <button type="button" className="btn btn-primary" onClick={() => createDocument("", "markdown")}>
                         <FilePlus2 size={14} /> Nova nota
                       </button>
-                      <button type="button" className="btn btn-secondary" onClick={() => createDocument("", "diagram")}>
-                        <Workflow size={14} /> Novo diagrama
-                      </button>
                       <button type="button" className="btn btn-ghost" onClick={newLibrary}>
                         <LibraryBig size={14} /> Nova biblioteca
                       </button>
@@ -863,7 +870,6 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
           onClose={() => setPaletteOpen(false)}
           onOpenPath={(p, line) => void openPath(p, line)}
           onNewNote={() => createDocument("", "markdown")}
-          onNewDiagram={() => createDocument("", "diagram")}
           onNewLibrary={newLibrary}
           onToggleTheme={toggleTheme}
           onQuickSwitcher={libraryId ? () => setTool("quick-switcher") : undefined}

@@ -12,6 +12,12 @@ function isPlainString(s: string): boolean {
   return /^(true|false|null|-?\d+(\.\d+)?)$/i.test(s) ? false : true;
 }
 
+const key = (k: string) => (/^[^\s:#\-"'[{][^:]*$/.test(k) && k === k.trim() ? k : JSON.stringify(k));
+
+function parseKey(raw: string): string {
+  return raw.startsWith('"') ? (JSON.parse(raw) as string) : raw;
+}
+
 function emit(v: unknown): string {
   if (typeof v === "string") return isPlainString(v) ? v : JSON.stringify(v);
   return JSON.stringify(v ?? null);
@@ -21,7 +27,7 @@ function emit(v: unknown): string {
 export function serializeNote(frontmatter: Frontmatter, body: string): string {
   const keys = Object.keys(frontmatter);
   if (!keys.length) return body;
-  return `---\n${keys.map((k) => `${k}: ${emit(frontmatter[k])}`).join("\n")}\n---\n${body}`;
+  return `---\n${keys.map((k) => `${key(k)}: ${emit(frontmatter[k])}`).join("\n")}\n---\n${body}`;
 }
 
 function value(raw: string): unknown {
@@ -60,7 +66,8 @@ export function parseNoteText(input: string): ParsedNoteText {
         (frontmatter[list] as unknown[]).push(value(item[1]));
         continue;
       }
-      const kv = /^([\w-]+):\s*(.*)$/.exec(line);
+      const kv = /^("(?:[^"\\]|\\.)*"|[^\s:#\-"'[{][^:]*?):\s*(.*)$/.exec(line);
+      if (kv) kv[1] = parseKey(kv[1]);
       if (!kv) continue;
       list = null;
       if (kv[2].trim() === "") {

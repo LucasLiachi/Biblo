@@ -162,3 +162,34 @@ describe("camada caminho -> id: correções da rodada 2", () => {
     expect(await api.noteIdOf("rascunhos/nao-existe.md")).toBeNull();
   });
 });
+
+describe("camada caminho -> id: rodada 3", () => {
+  it("excluir pasta checa notas arquivadas por notes.list mesmo se a árvore não as mostrar", async () => {
+    const realTree = v1.libraries.tree;
+    v1.libraries.tree = async (id: string, o?: { signal?: AbortSignal }) => {
+      const t = await realTree(id, o);
+      const strip = (fs: typeof t.folders): typeof t.folders => fs.map((f) => ({ ...f, notes: f.notes.filter((n) => n.status !== "arquivada"), folders: strip(f.folders) }));
+      return { ...t, folders: strip(t.folders), notes: t.notes.filter((n) => n.status !== "arquivada") };
+    };
+    await api.tree();
+    await api.createFolder("rascunhos/arq");
+    await api.createFolder("rascunhos/arq/sub");
+    const f = await api.createFile("rascunhos/arq/sub/n.md", "# N\n");
+    await api.deleteFile(f.path);
+    const err = await api.deleteFolder("rascunhos/arq", true).catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.message).toMatch(/nota/i);
+    expect(mock.db.folders.some((x) => x.name === "sub")).toBe(true);
+    expect(mock.db.folders.some((x) => x.name === "arq")).toBe(true);
+  });
+
+  it("noteIdOf: erro de rede sobe (não vira null) e a nova tentativa funciona", async () => {
+    const tree = await api.tree();
+    const rag = mock.db.notes.find((n) => n.id === FIXTURE_IDS.rag)!;
+    const path = tree.find((e) => e.name === `${rag.slug}.md`)!.path;
+    const api2 = createPathApi(v1);
+    mock.failNext({ method: "GET", path: /libraries/, status: 500 });
+    await expect(api2.noteIdOf(path)).rejects.toBeDefined();
+    expect(await api2.noteIdOf(path)).toBe(rag.id);
+  });
+});

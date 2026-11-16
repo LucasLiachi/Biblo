@@ -31,3 +31,10 @@ describe("noteText: ida e volta do frontmatter", () => {
     expect(parseNoteText("---\ntags:\n  - a\n  - b\n---\nx").frontmatter).toEqual({ tags: ["a", "b"] });
   });
 });
+
+describe("noteText: chaves fora de [\\w-]", () => {
+  it("preserva título, data.criacao e chave com espaço", () => {
+    const fm = { "título": "x", "data.criacao": "2026", "com espaço": [1, "a"], normal: true, "a: b": 1 };
+    expect(parseNoteText(serializeNote(fm, "c")).frontmatter).toEqual(fm);
+  });
+});

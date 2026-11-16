@@ -136,8 +136,9 @@ export function createPathApi(v1: ApiV1, base = "/api/v1") {
     async noteIdOf(path: string): Promise<string | null> {
       try {
         return await noteId(path);
-      } catch {
-        return null;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) return null;
+        return wrap(err); // erro de rede/servidor: quem chama pode tentar de novo
       }
     },
 
@@ -247,6 +248,11 @@ export function createPathApi(v1: ApiV1, base = "/api/v1") {
         if (notes > 0)
           throw new ApiError(409, `A pasta tem ${notes} nota${notes > 1 ? "s" : ""} (mesmo arquivadas). Mova ou apague o conteúdo antes; nada foi alterado.`);
         const subs = [...folderIds].filter(([p]) => inside(p)).sort((a, b) => b[0].length - a[0].length);
+        for (const fid of [id, ...subs.map(([, x]) => x)]) {
+          const archived = await v1.notes.list({ folder_id: fid, status: "arquivada", limit: 1 });
+          if (archived.total > 0 || archived.items.length > 0)
+            throw new ApiError(409, "A pasta tem notas arquivadas. Mova ou apague o conteúdo antes; nada foi alterado.");
+        }
         for (const [, fid] of subs) await v1.folders.delete(fid);
         await v1.folders.delete(id);
       });
