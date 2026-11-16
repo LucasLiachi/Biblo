@@ -14,18 +14,9 @@
 
 ## Bibliotecas
 
-- `./bibliotecas` é montado em `/bibliotecas` na API (`LIBRARIES_ROOT`). Cada subpasta do primeiro nível é uma
-  **biblioteca**: a pasta mestra de um conjunto dedicado de materiais.
-- Na raiz só existem bibliotecas. Notas (`.md`/`.markdown`), diagramas (`.excalidraw`), imagens (`png`, `jpg`, `jpeg`,
-  `gif`, `svg`, `webp`) e pastas só podem ser criados dentro de uma biblioteca (`require_inside_library`). Arquivos
-  soltos na raiz não aparecem na árvore nem no índice.
-- Bibliotecas são criadas por `POST /api/libraries` e não são movidas nem excluídas pela API.
-- O primeiro segmento de todo caminho é a biblioteca (`acervo/notas/x.md`).
-- Itens que começam com `.` não aparecem na árvore nem no índice.
-- Excluir move para `<biblioteca>/.lixeira/<AAAAMMDD-HHMMSS>/<caminho dentro da biblioteca>`.
-- Todo caminho passa por `resolve_safe_path` (`api/app/services/library_fs.py`): sem `..`, `.`, `%2e`, caminho
-  absoluto, letra de drive, byte nulo, symlink ou extensão fora da lista.
-- Gravação atômica (arquivo temporário + `os.replace`). O ETag é o SHA-256 do conteúdo.
+- O banco (schema `biblo`) é a fonte das notas, pastas e bibliotecas, servidas pela API v1 (`/api/v1`). A API antiga de
+  arquivos (`/api/files`, `/api/folders`, `/api/assets`, `/api/libraries`, `/api/links`, `/api/graph/local`, `/api/search`)
+  e o mount `./bibliotecas` foram removidos na KB-T08; a pasta `Biblo/bibliotecas/` no host é só histórico (não é lida nem apagada).
 
 ## API
 
@@ -34,23 +25,8 @@ Rotas sob `/api`. Todas, exceto `/api/health` e `/api/session`, exigem o cookie 
 
 | Método | Rota | Resposta |
 | :--- | :--- | :--- |
-| GET | `/health` | `status`, `db_connected`, `libraries_mounted` |
+| GET | `/health` | `status`, `db_connected` |
 | GET | `/session` | 204 + cookie `HttpOnly`, `SameSite=Strict`, `Path=/api` |
-| GET | `/libraries` | `{libraries: [nome]}` |
-| POST | `/libraries` `{name}` | 201 `{name}`; 409 se existe; 400 para nome vazio, oculto, com `/` ou extensão |
-| GET | `/files/tree` | Lista plana `{path, name, type: library\|directory\|file, kind, size}` |
-| GET | `/files?path=` | Conteúdo + `ETag` |
-| POST | `/files` `{path, content}` | 201 `{path, etag}`; 409 se existe |
-| PUT | `/files?path=` `{content}` + `If-Match` | `{path, etag}`; 428 sem `If-Match`; 409 com `current_content`/`current_etag` |
-| DELETE | `/files?path=` | 204 (vai para a lixeira) |
-| POST | `/files/move` `{source, destination}` | `{path}`; origem e destino dentro de bibliotecas (pode trocar de biblioteca); 409 se o destino existe; 400 se troca extensão ou move pasta para dentro de si |
-| POST | `/folders` `{path}` | 201; 409 se existe |
-| DELETE | `/folders?path=&recursive=` | 204 (vai para a lixeira); 409 se não vazia e `recursive=false` |
-| POST | `/assets?folder=<biblioteca>/assets` (multipart `file`) | 201 `{path, size}`; nome sanitizado e único; 413 acima de `MAX_UPLOAD_MB` |
-| GET | `/assets?path=` | Imagem com `nosniff` e CSP `sandbox`; SVG como anexo |
-| GET | `/search?q=&limit=&library=` | `{mode: "hybrid"\|"text", results: [citação]}` |
-| GET | `/links?path=` | `{backlinks: [{path, title, kind}], outgoing: [{target, path\|null}]}` |
-| GET | `/links/resolve?target=&library=` | `{target, path\|null}` |
 | GET | `/models?all=` | Modelos de chat do servidor configurado (filtro remove embedding, imagem, áudio, vídeo, TTS, tempo real, robótica e agentes; `all=true` devolve a lista crua); 503 se indisponível |
 | GET | `/settings/llm` | `{base_url, has_api_key, default_model, guide_prompt, embedding_provider, embedding_model, embedding_dim}` (o token nunca é devolvido) |
 | PUT | `/settings/llm` `{base_url, api_key?, default_model, guide_prompt, embedding_provider?, embedding_model?}` | Salva e reconfigura chat e embeddings; campo omitido mantém, `api_key: ""` remove; trocar embeddings invalida e recalcula os vetores; 422 se a URL não for http(s) |
@@ -60,13 +36,13 @@ Rotas sob `/api`. Todas, exceto `/api/health` e `/api/session`, exigem o cookie 
 | GET | `/index/status` | Estado do indexador |
 | POST | `/index/rebuild` | 202; reindexação completa |
 
-Citação: `{chunk_id, path, title, kind, heading, start_line, end_line, snippet, score}`.
+Notas, pastas, bibliotecas, anexos, links, grafo e busca estão na API v1 (`/api/v1`, `api/app/routers/`). Citação do chat: `{chunk_id, path, title, kind, heading, start_line, end_line, snippet, score}`.
 
 Barreiras (`api/app/middlewares/security.py`, `main.py`):
 
 - `TrustedHostMiddleware` (`localhost`, `127.0.0.1`, `biblo_api`).
 - CORS só para `http://localhost:2010` e `http://127.0.0.1:2010`.
-- Escritas exigem `application/json` (multipart em `/assets`).
+- Escritas exigem `application/json` (multipart nos anexos v1).
 - `Origin` fora da lista ou `Sec-Fetch-Site: cross-site` → 403.
 - CSP, `nosniff`, `X-Frame-Options: DENY` e `Referrer-Policy: no-referrer` em toda resposta.
 
@@ -85,10 +61,11 @@ legado é derivado e descartável: se `schema_version` difere de `INDEX_VERSION`
 
 ## Indexador (`api/app/services/indexer.py`)
 
-- **Na subida**: compara o disco com `documents.content_hash`, indexa novos e alterados e remove órfãos.
-- **Em execução**: watchdog (inotify, ou polling quando as bibliotecas estão em `9p`/`drvfs`/`virtiofs`/`fuse.grpcfuse` ou em
-  `/mnt/*` no WSL2). Só eventos de escrita entram na fila, com debounce de 0,8 s. A API também avisa o indexador a cada
-  gravação.
+- **Fonte**: as notas do banco (`biblo.notes`). Não há watcher de disco. Os chunks ficam em `public.chunks` por `note_id`.
+- **Escrita**: cada gravação de nota chama `enqueue_notes` dentro da transação; o worker espera o commit, aplica debounce e
+  reindexa (chunks, tags e links derivados).
+- **Reconcile** (`reconcile`, na subida e em `POST /api/index/rebuild`): indexa as notas ativas sem chunks (`force`: todas) e
+  remove da busca os chunks de notas arquivadas. `GET /api/index/status` informa estado, contagens e último erro.
 - **Parser** (`parser.py`):
   - Markdown: um chunk por seção, quebrado em ~1.500 caracteres. O frontmatter fica fora, e o `title:` do frontmatter
     ou o primeiro H1 vira o título.

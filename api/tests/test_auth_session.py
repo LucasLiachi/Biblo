@@ -38,7 +38,7 @@ async def test_get_session_no_longer_emits_a_cookie(client: httpx.AsyncClient) -
     assert "set-cookie" not in res.headers
     assert res.json() == {"authenticated": False}
     assert settings.SESSION_TOKEN not in res.text
-    assert (await client.get("/api/files/tree")).status_code == 401
+    assert (await client.get("/api/index/status")).status_code == 401
 
 
 async def test_post_with_right_token_emits_signed_httponly_strict_cookie(client: httpx.AsyncClient) -> None:
@@ -137,7 +137,7 @@ async def test_cross_site_login_is_403(client: httpx.AsyncClient, headers: dict[
 
 async def test_raw_token_in_cookie_is_not_a_session(client: httpx.AsyncClient) -> None:
     client.cookies.set("biblo_session", settings.SESSION_TOKEN)
-    assert (await client.get("/api/files/tree")).status_code == 401
+    assert (await client.get("/api/index/status")).status_code == 401
     assert (await client.get("/api/v1/clients")).status_code == 401
 
 
@@ -167,12 +167,12 @@ async def test_delete_session_clears_cookie_and_revokes_it(client: httpx.AsyncCl
     assert low.startswith("biblo_session=") and "max-age=0" in low and "path=/api" in low
     client.cookies.clear()
     client.cookies.set("biblo_session", stolen)  # cópia do cookie antigo não vale mais
-    assert (await client.get("/api/files/tree")).status_code == 401
+    assert (await client.get("/api/index/status")).status_code == 401
     assert (await client.get("/api/session")).json() == {"authenticated": False}
 
 
 async def test_script_header_still_works_for_the_human(client: httpx.AsyncClient) -> None:
-    assert (await client.get("/api/files/tree", headers={"X-Biblo-Token": settings.SESSION_TOKEN})).status_code != 401
+    assert (await client.get("/api/index/status", headers={"X-Biblo-Token": settings.SESSION_TOKEN})).status_code != 401
     assert (await client.get("/api/session", headers={"X-Biblo-Token": settings.SESSION_TOKEN})).json() == {"authenticated": True}
 
 
@@ -185,7 +185,7 @@ def test_no_route_returns_the_session_token() -> None:
 async def test_wrong_x_biblo_token_header_counts_against_the_ip_limit(client: httpx.AsyncClient) -> None:
     """Token curto: errar o cabeçalho não pode ser ilimitado. Esgotada a janela, nem o token certo passa."""
     for _ in range(auth_session.MAX_ATTEMPTS_PER_IP):
-        assert (await client.get("/api/files/tree", headers={"X-Biblo-Token": "errado"})).status_code == 401
+        assert (await client.get("/api/index/status", headers={"X-Biblo-Token": "errado"})).status_code == 401
     right = {"X-Biblo-Token": settings.SESSION_TOKEN}
     assert (await client.get("/api/session", headers=right)).json() == {"authenticated": False}
 

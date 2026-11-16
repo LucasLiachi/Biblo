@@ -392,8 +392,8 @@ async def test_unknown_token_audit_is_aggregated_per_ip_and_minute(client: httpx
 async def test_legacy_routes_answer_403_to_service_tokens_even_with_a_session_cookie(client: httpx.AsyncClient) -> None:
     c = await _create(client, "tudo", ["ler", "publicar", "escrever"])
     h = _bearer(c["token"])
-    assert (await client.get("/api/files/tree", headers=h)).status_code == 403
-    assert (await client.get("/api/search?q=x", headers=h)).status_code == 403
+    assert (await client.get("/api/index/status", headers=h)).status_code == 403
+    assert (await client.get("/api/settings/llm", headers=h)).status_code == 403
     client.cookies.set("biblo_session", auth_session.issue())
-    assert (await client.get("/api/files/tree", headers=h)).status_code == 403  # Bearer não soma com o cookie
-    assert (await client.get("/api/files/tree", headers=_bearer(auth.generate_token().token))).status_code == 401
+    assert (await client.get("/api/index/status", headers=h)).status_code == 403  # Bearer não soma com o cookie
+    assert (await client.get("/api/index/status", headers=_bearer(auth.generate_token().token))).status_code == 401

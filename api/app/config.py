@@ -19,9 +19,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     BIBLO_ENV: str = "dev"
-    LIBRARIES_ROOT: Path = Path("/bibliotecas")  # cada subpasta é uma biblioteca
 
-    # Banco: guarda só índice, vetores e metadados (descartável, reconstruído do disco).
+    # Banco: notas, revisões, anexos, índice e vetores (fonte das notas; o índice de busca é derivado).
     DB_USER: str = "biblo"
     DB_PASSWORD: str
     DB_NAME: str = "biblo"

@@ -13,7 +13,6 @@ fi
 
 # Fallback local: executa com python3 usando a pasta api no PYTHONPATH
 export PYTHONPATH="${BIBLO_DIR}/api:${PYTHONPATH:-}"
-export LIBRARIES_ROOT="${LIBRARIES_ROOT:-${BIBLO_DIR}/bibliotecas}"
 
 exec python3 -m app.mcp "$@"
 
