@@ -114,7 +114,10 @@ async def migrate(conn: asyncpg.Connection, migrations: list[Migration] | None =
                 continue
             async with conn.transaction():
                 await conn.execute("SET LOCAL search_path TO public")
-                await conn.execute(m.sql)
+                try:
+                    await conn.execute(m.sql)
+                except asyncpg.PostgresError as exc:
+                    raise MigrationError(f"migração {m.version:04d}_{m.name}.sql falhou: {exc}") from exc
                 await conn.execute(
                     "INSERT INTO public.schema_migrations (version, name, checksum) VALUES ($1, $2, $3)",
                     m.version,

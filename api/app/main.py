@@ -54,6 +54,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         raise
     except Exception as exc:  # só indisponibilidade de conexão é tolerada
         log.error("Banco indisponível (%s). Edição funciona; busca e chat ficam desativados.", exc)
+        await db.close()  # pool que chegou a abrir não pode ficar vazando
         connection_pool = None
     indexer = Indexer(connection_pool)
     set_indexer(indexer)
