@@ -40,7 +40,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         connection_pool = await db.connect()
         async with connection_pool.acquire() as conn:
             if await db.ensure_schema(conn):
-                log.warning("Schema do índice (re)criado; as bibliotecas serão reindexadas do disco.")
+                log.warning("Índice derivado (re)criado; o reconcile reindexa as notas do banco.")
         try:  # depois das migrações e com o pool aberto; falhar aqui não derruba a API (Vegapunk e Athena só ficam sem token)
             await bootstrap_service.ensure_service_clients(
                 connection_pool, settings.BIBLO_SERVICE_TOKEN_DIR, settings.BIBLO_ATHENA_TOKEN_DIR

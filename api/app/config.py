@@ -20,7 +20,7 @@ class Settings(BaseSettings):
 
     BIBLO_ENV: str = "dev"
 
-    # Banco: guarda só índice, vetores e metadados (descartável, reconstruído do disco).
+    # Banco: notas, revisões, anexos, índice e vetores (fonte das notas; o índice de busca é derivado).
     DB_USER: str = "biblo"
     DB_PASSWORD: str
     DB_NAME: str = "biblo"

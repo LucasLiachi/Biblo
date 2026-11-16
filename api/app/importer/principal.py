@@ -1,6 +1,7 @@
 """Importa a biblioteca legada `principal` para DENTRO da biblioteca `second-brain` (KB-T07-PRINCIPAL).
 
-    python -m app.importer.principal --from /importar/principal --library second-brain [--apply] [--report arq.json]
+    docker compose run --rm -v ./bibliotecas/principal:/importar/principal:ro biblo_api \\
+        python -m app.importer.principal --from /importar/principal --library second-brain [--apply] [--report arq.json]
 
 Padrão DRY-RUN (sessão read-only). Só entram os arquivos da tabela explícita de `principal_map.py`; a validação do CONTRATO
 fica ligada (nada é relaxado). Reaproveita `run_import`: idempotência por origem (`importacao:principal/<caminho>`), uma

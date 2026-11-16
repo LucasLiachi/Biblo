@@ -40,17 +40,15 @@ flowchart LR
     STATIC[SPA + CSP estrita]
   end
   subgraph API["biblo_api · FastAPI · 127.0.0.1:2011"]
-    FILES[Bibliotecas: safe_path, ETag/If-Match, gravação atômica]
-    IDX[Indexador: reconciliação + watchdog]
+    V1[API v1: notas, revisões, If-Match, anexos]
+    IDX[Indexador: fila + reconcile]
     RAG[Busca híbrida RRF + chat SSE]
   end
-  DISK[(./bibliotecas)]
   PG[(Postgres 17 + pgvector<br/>rede interna)]
   LLM[LiteLLM do AILab / Ollama]
 
   UI --> STATIC --> API
-  FILES <--> DISK
-  IDX --> DISK
+  V1 --> PG
   IDX --> PG
   RAG --> PG
   RAG --> LLM
@@ -72,8 +70,15 @@ Pré-requisitos: Docker com Compose v2 e a rede `ailab_net` (`docker network cre
 
 ```bash
 cp .env.example .env                    # defina DB_PASSWORD (openssl rand -base64 24)
-mkdir -p bibliotecas && cp -rn examples/bibliotecas/. bibliotecas/   # opcional: biblioteca de exemplo
 docker compose up -d --build
+```
+
+`./bibliotecas/` não é lida pela API: é só origem de importação. Para (re)importar a biblioteca legada `principal`
+(idempotente; padrão DRY-RUN, `--apply` grava), monte a origem somente leitura na hora:
+
+```bash
+docker compose run --rm -v ./bibliotecas/principal:/importar/principal:ro biblo_api \
+  python -m app.importer.principal --from /importar/principal --library second-brain [--apply] [--report arq.json]
 ```
 
 - Biblo: <http://127.0.0.1:2010>
@@ -123,11 +128,11 @@ A API não confia em "é localhost". Detalhes em [`.docs/arquitetura.md`](.docs/
 Biblo/
 ├── api/                    FastAPI: app/{routers,services,middlewares}, schema.sql, tests/
 ├── web/                    React + Vite: src/{components,lib,hooks,api,styles}
-├── examples/bibliotecas/   Biblioteca de exemplo (as suas ficam em ./bibliotecas, fora do Git)
+├── examples/bibliotecas/   Biblioteca de exemplo (origem de importação; as suas ficam em ./bibliotecas, fora do Git)
 ├── scripts/design-system/  sync, check e pre-commit do design system
 ├── .docs/                  arquitetura.md, backend.md e design-system/ (tokens, componentes, marca, proteção)
 ├── docker-compose.yml      biblo_postgres, biblo_api, biblo_web (+ perfil test)
-└── bibliotecas/            Uma pasta por biblioteca (.md, .excalidraw, assets/)
+└── bibliotecas/            Origem de importação (histórico; a API não lê)
 ```
 
 ## Licença
