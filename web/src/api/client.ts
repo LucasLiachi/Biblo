@@ -67,16 +67,8 @@ const json = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-const q = (params: Record<string, string>) => new URLSearchParams(params).toString();
-
 export const api = {
   ...createPathApi(apiV1),
-
-  async search(query: string, limit = 10, library?: string): Promise<{ mode: string; results: Citation[] }> {
-    const params: Record<string, string> = { q: query, limit: String(limit) };
-    if (library) params.library = library;
-    return (await request(`/search?${q(params)}`)).json();
-  },
 
   async models(): Promise<string[]> {
     return (await (await request("/models")).json()).models;

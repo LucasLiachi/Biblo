@@ -869,6 +869,7 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
           entries={entries}
           onClose={() => setPaletteOpen(false)}
           onOpenPath={(p, line) => void openPath(p, line)}
+          onOpenNote={(id) => void openNoteById(id)}
           onNewNote={() => createDocument("", "markdown")}
           onNewLibrary={newLibrary}
           onToggleTheme={toggleTheme}

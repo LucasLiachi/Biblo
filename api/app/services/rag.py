@@ -10,6 +10,14 @@ from app.services.embeddings import EmbeddingsClient, EmbeddingsUnavailable
 
 RRF_K = 60
 
+# Notas ativas (KB-T11): chunks.note_id -> biblo.notes; o "caminho" é o da árvore do app: biblioteca/pasta/slug.md.
+NOTE_JOIN = """
+    FROM public.chunks c
+    JOIN biblo.notes n ON n.id = c.note_id AND n.status = 'ativa'
+    JOIN biblo.libraries l ON l.id = n.library_id
+    LEFT JOIN biblo.folders f ON f.id = n.folder_id
+"""
+
 SYSTEM_PROMPT = (
     "Você é o Biblo, o assistente de um estúdio de conhecimento local. Responda em português, "
     "usando apenas os documentos fornecidos na mensagem marcada com <retrieved_documents>. "
@@ -30,6 +38,7 @@ class SearchHit:
     end_line: int
     text: str
     score: float
+    note_id: str = ""
 
     def citation(self) -> dict[str, Any]:
         snippet = self.text if len(self.text) <= 200 else self.text[:200].rstrip() + "…"
@@ -53,21 +62,21 @@ async def hybrid_search(
 ) -> tuple[list[SearchHit], str]:
     """Devolve (hits, modo). Modo é 'hybrid' ou 'text' quando não há embeddings.
 
-    Com `library`, só considera documentos daquela biblioteca (primeiro segmento do caminho).
+    Com `library`, só considera notas ativas daquela biblioteca (slug ou id).
     """
     candidates = max(limit * 4, 20)
     text_ids = [
         r["id"]
         for r in await conn.fetch(
-            """
+            f"""
             WITH q AS (
                 -- OR entre os termos: perguntas em linguagem natural raramente têm todos no mesmo trecho.
                 -- ::tsquery reaproveita os lexemas já normalizados (to_tsquery aplicaria o stemmer duas vezes).
                 SELECT replace(plainto_tsquery('portuguese_unaccent', $1)::text, ' & ', ' | ')::tsquery AS query
                 WHERE plainto_tsquery('portuguese_unaccent', $1)::text <> ''
             )
-            SELECT c.id FROM chunks c JOIN documents d ON d.id = c.document_id, q
-            WHERE c.tsv @@ q.query AND ($3::text IS NULL OR starts_with(d.path, $3 || '/'))
+            SELECT c.id {NOTE_JOIN}, q
+            WHERE c.tsv @@ q.query AND ($3::text IS NULL OR l.slug = $3 OR l.id::text = $3)
             ORDER BY ts_rank_cd(c.tsv, q.query) DESC
             LIMIT $2
             """,
@@ -85,10 +94,10 @@ async def hybrid_search(
             vector_ids = [
                 r["id"]
                 for r in await conn.fetch(
-                    """
-                    SELECT c.id FROM chunks c JOIN documents d ON d.id = c.document_id
+                    f"""
+                    SELECT c.id {NOTE_JOIN}
                     WHERE c.embedding IS NOT NULL AND c.embedding_model = $2
-                      AND ($4::text IS NULL OR starts_with(d.path, $4 || '/'))
+                      AND ($4::text IS NULL OR l.slug = $4 OR l.id::text = $4)
                     ORDER BY c.embedding <=> $1::vector
                     LIMIT $3
                     """,
@@ -108,9 +117,10 @@ async def hybrid_search(
         return [], mode
 
     rows = await conn.fetch(
-        """
-        SELECT c.id, d.path, d.title, d.kind, c.heading, c.start_line, c.end_line, c.text
-        FROM chunks c JOIN documents d ON d.id = c.document_id
+        f"""
+        SELECT c.id, l.slug || '/' || COALESCE(f.path || '/', '') || n.slug || '.md' AS path, n.title,
+               'markdown' AS kind, c.heading, c.start_line, c.end_line, c.text, n.id::text AS note_id
+        {NOTE_JOIN}
         WHERE c.id = ANY($1::bigint[])
         """,
         top_ids,
@@ -127,6 +137,7 @@ async def hybrid_search(
             end_line=by_id[i]["end_line"],
             text=by_id[i]["text"],
             score=round(scores[i], 6),
+            note_id=by_id[i]["note_id"],
         )
         for i in top_ids
         if i in by_id

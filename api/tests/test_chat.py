@@ -42,7 +42,9 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         captured["query"] = query
         captured["library"] = library
         return [
-            SearchHit(1, "acervo/notas/arch.md", "Arch", "markdown", "Intro", 1, 4, "O disco é a fonte da verdade.", 0.03)
+            SearchHit(
+                1, "acervo/notas/arch.md", "Arch", "markdown", "Intro", 1, 4, "O disco é a fonte da verdade.", 0.03, "nota-id-1"
+            )
         ], "text"
 
     async def fake_stream(model: str, messages: list[dict[str, str]], metadata: Any = None) -> AsyncIterator[str]:
@@ -74,6 +76,7 @@ async def test_stream_sends_citations_tokens_and_done(client: httpx.AsyncClient,
     events = _parse_sse(res.text)
     assert events[0][0] == "citations"
     assert events[0][1]["citations"][0]["path"] == "acervo/notas/arch.md"
+    assert events[0][1]["citations"][0]["note_id"] == "nota-id-1"
     assert "".join(e[1]["t"] for e in events if e[0] == "token") == "O disco manda. [acervo/notas/arch.md]"
     assert events[-1][0] == "done"
     assert fakes["model"] == "claude-teste"
