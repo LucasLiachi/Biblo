@@ -19,6 +19,7 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (root / "acervo" / "notas").mkdir(parents=True)
     (root / "acervo" / "notas" / "doc.md").write_text("Versão inicial", encoding="utf-8")
     monkeypatch.setattr(settings, "LIBRARIES_ROOT", root)
+    monkeypatch.setattr(settings, "SESSION_TOKEN_FILE", tmp_path / "data" / ".session-token")
     return root
 
 
@@ -215,7 +216,7 @@ async def test_loose_files_at_the_root_are_not_listed(client: httpx.AsyncClient,
     assert "solta.md" not in [e["path"] for e in tree]
 
 
-async def test_llm_settings_are_saved_without_exposing_the_token(client: httpx.AsyncClient, root: Path) -> None:
+async def test_llm_settings_are_saved_without_exposing_the_token(client: httpx.AsyncClient, root: Path, tmp_path: Path) -> None:
     payload = {
         "base_url": "https://api.exemplo.com/v1/",
         "api_key": "sk-segredo",
@@ -234,7 +235,8 @@ async def test_llm_settings_are_saved_without_exposing_the_token(client: httpx.A
         "embedding_model": "nomic-embed-text",
         "embedding_dim": 768,
     }
-    stored = root / ".biblo" / "settings.json"
+    stored = tmp_path / "data" / "settings.json"
+    assert not (root / ".biblo").exists()
     assert oct(stored.stat().st_mode & 0o777) == "0o600"
     assert "sk-segredo" not in (await client.get("/api/settings/llm", headers=TOKEN)).text
     assert ".biblo" not in [e["path"] for e in (await client.get("/api/files/tree", headers=TOKEN)).json()["tree"]]

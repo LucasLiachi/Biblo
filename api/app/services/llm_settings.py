@@ -1,6 +1,7 @@
 """Configuração da LLM do chat, editável pela interface.
 
-Fica em `<LIBRARIES_ROOT>/.biblo/settings.json` (pasta oculta: fora da árvore e do índice), com permissão 0600.
+Fica em `data/settings.json` (pasta do SESSION_TOKEN_FILE; fora de LIBRARIES_ROOT), com permissão 0600.
+Na primeira leitura, copia o antigo `<LIBRARIES_ROOT>/.biblo/settings.json` se existir (sem apagá-lo).
 Valores ausentes no arquivo caem nas variáveis de ambiente (`LLM_BASE_URL`, `LLM_API_KEY`, `EMBEDDING_*`).
 O token nunca sai da API: a leitura informa só se ele está definido.
 """
@@ -47,7 +48,28 @@ class LLMSettings:
 
 
 def settings_file() -> Path:
+    """`settings.json` fica em data/ (pasta do SESSION_TOKEN_FILE), fora de LIBRARIES_ROOT (KB-T10a)."""
+    return settings.SESSION_TOKEN_FILE.parent / "settings.json"
+
+
+def legacy_settings_file() -> Path:
     return settings.LIBRARIES_ROOT / ".biblo" / "settings.json"
+
+
+def migrate_legacy() -> bool:
+    """Copia o arquivo antigo (dentro de LIBRARIES_ROOT) para data/ se o novo não existe. Não apaga o antigo."""
+    new, old = settings_file(), legacy_settings_file()
+    if new.exists() or not old.is_file():
+        return False
+    try:
+        content = old.read_bytes()
+        new.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError:
+        return False
+    with os.fdopen(fd, "wb") as f:
+        f.write(content)
+    return True
 
 
 def _read_file() -> dict[str, Any]:
@@ -59,6 +81,7 @@ def _read_file() -> dict[str, Any]:
 
 
 def load() -> LLMSettings:
+    migrate_legacy()
     stored = _read_file()
     return LLMSettings(
         base_url=str(stored.get("base_url") or settings.LLM_BASE_URL),
