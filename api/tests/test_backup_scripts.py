@@ -76,3 +76,19 @@ def test_backup_writes_gz_and_keeps_only_14_newest(tmp_path: Path) -> None:
     files = sorted(out.glob("biblo-*.sql.gz"))
     assert len(files) == 14
     assert any(f.stat().st_size > 20 and f.stat().st_mtime > 1_700_000_000 for f in files)
+
+
+def test_backup_accepts_a_large_dump(tmp_path: Path) -> None:
+    """Dump grande: `head` fecha o pipe cedo e o gzip leva SIGPIPE; com pipefail isso não pode reprovar o backup."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    stub = bindir / "docker"
+    stub.write_text(
+        "#!/usr/bin/env bash\nprintf '%s\\n' '-- PostgreSQL database dump'\n"
+        "yes 'INSERT INTO t VALUES (1, 2, 3, 4, 5, 6, 7, 8, 9);' | head -n 3000000\n"
+    )
+    stub.chmod(0o755)
+    env = {"PATH": f"{bindir}:{os.environ['PATH']}", "BIBLO_BACKUP_DIR": str(tmp_path / "out")}
+    res = subprocess.run(["bash", str(BACKUP)], capture_output=True, text=True, env={**os.environ, **env}, timeout=120)
+    assert res.returncode == 0, res.stderr
+    assert len(list((tmp_path / "out").glob("biblo-*.sql.gz"))) == 1

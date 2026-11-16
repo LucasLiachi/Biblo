@@ -15,7 +15,10 @@ em `api/requirements.txt` e `api/requirements-dev.txt`.
 - Depois de gravar ou mover, avise o indexador (`get_indexer().notify(caminho absoluto)`).
 - Corpos de requisição são modelos Pydantic. Erros saem como `HTTPException` com `detail` em português.
 - Dentro de `BaseHTTPMiddleware`, devolva `JSONResponse`; não levante `HTTPException`, que vira 500.
-- Schema em `app/schema.sql`. Ao mudar o schema ou o que o parser extrai, suba `SCHEMA_VERSION` em `app/db.py`.
+- Schema por migrações versionadas em `app/db/migrations/NNNN_nome.sql` (aplicadas no boot por `app/db/migrator.py`, reversão
+  em `down/`). Migração já aplicada não se edita: crie a próxima. `MigrationError` derruba a subida da API (não é engolido
+  como "banco indisponível"). O banco (schema `biblo`) é a fonte das notas; o que o parser extrai do índice legado sobe
+  `INDEX_VERSION` em `app/db/__init__.py`.
 - Chat e embeddings só por endpoints OpenAI-compatíveis ou Ollama, via `llm_client.py` e `embeddings.py`. Nenhum SDK
   de provedor.
 - Falha de LLM ou embeddings é reportada (`LLMUnavailable`, `EmbeddingsUnavailable`), nunca simulada.

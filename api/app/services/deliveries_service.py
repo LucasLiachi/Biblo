@@ -14,7 +14,7 @@ from typing import Any
 import asyncpg
 
 from app.services import attachments_service as attachment_svc
-from app.services import auth
+from app.services import auth, contract
 from app.services.notes_shared import (
     FieldErrors,
     conflict,
@@ -73,21 +73,6 @@ def check_frontmatter(errors: FieldErrors, frontmatter: Any) -> None:
     _fm_value(errors, (), frontmatter, 0, [0])
     if "tipo" in frontmatter and not isinstance(frontmatter["tipo"], str):
         errors.add(("frontmatter", "tipo"), "O campo 'tipo' precisa ser texto.")
-
-
-async def _check_taxonomy(conn: asyncpg.Connection, errors: FieldErrors, area: str | None, subarea: str | None) -> None:
-    # TODO(KB-T04): trocar por `taxonomy.validate(...)` quando a validação unificada do KB-T04 estiver no `main`.
-    if area is None:
-        errors.add(("area",), "A área é obrigatória.", "missing")
-    elif not await conn.fetchval("SELECT EXISTS (SELECT 1 FROM biblo.taxonomy_areas WHERE code = $1)", area):
-        errors.add(("area",), f"Área '{area}' não existe na taxonomia.")
-        return
-    if subarea is None:
-        errors.add(("subarea",), "A subárea é obrigatória.", "missing")
-    elif area is not None and not await conn.fetchval(
-        "SELECT EXISTS (SELECT 1 FROM biblo.taxonomy_subareas WHERE area_code = $1 AND code = $2)", area, subarea
-    ):
-        errors.add(("subarea",), f"Subárea '{subarea}' não pertence à área '{area}'.")
 
 
 async def _check_folder(conn: asyncpg.Connection, errors: FieldErrors, library_id: str, folder_id: str | None) -> None:
@@ -249,7 +234,7 @@ async def _create(conn: asyncpg.Connection, data: dict[str, Any]) -> tuple[str, 
     frontmatter = data.get("frontmatter") or {}
     check_frontmatter(errors, frontmatter)
     _check_source(errors, data)
-    await _check_taxonomy(conn, errors, data.get("area"), data.get("subarea"))
+    await contract.check_taxonomy(conn, errors, data.get("area"), data.get("subarea"))
     library_id, folder_id = data.get("library_id"), data.get("folder_id")
     if library_id is not None:
         await fetch_library(conn, library_id)
@@ -301,7 +286,7 @@ async def _revise(conn: asyncpg.Connection, data: dict[str, Any]) -> tuple[str, 
         check_frontmatter(errors, data["frontmatter"])
     _check_source(errors, data)
     if data.get("area") is not None or data.get("subarea") is not None:
-        await _check_taxonomy(conn, errors, data.get("area"), data.get("subarea"))
+        await contract.check_taxonomy(conn, errors, data.get("area"), data.get("subarea"))
     errors.raise_if_any()
 
     note_id, base = data["note_id"], data["base_revision"]

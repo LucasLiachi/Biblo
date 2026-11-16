@@ -724,6 +724,10 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     }
     if (is("GET", "attachments", null)) {
       const a = db.attachments.find((x) => x.id === p[1]) ?? fail(404, "Anexo não encontrado.");
+      return json(a);
+    }
+    if (is("GET", "attachments", null, "content")) {
+      const a = db.attachments.find((x) => x.id === p[1]) ?? fail(404, "Anexo não encontrado.");
       return new Response(db.attachmentContents[a.id] ?? "", {
         status: 200,
         headers: {

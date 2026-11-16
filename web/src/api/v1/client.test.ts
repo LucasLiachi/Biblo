@@ -359,7 +359,7 @@ describe("serialização", () => {
 
   it("URL do anexo não chama a rede", () => {
     const r = recorder();
-    expect(createApiV1({ fetch: r.fetch }).attachments.url("a 1")).toBe("/api/v1/attachments/a%201");
+    expect(createApiV1({ fetch: r.fetch }).attachments.url("a 1")).toBe("/api/v1/attachments/a%201/content");
     expect(r.calls).toHaveLength(0);
   });
 });

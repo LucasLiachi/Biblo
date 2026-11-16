@@ -24,7 +24,10 @@ trap 'rm -f "$tmp"' EXIT
 docker exec "$CONTAINER" sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB"' | gzip > "$tmp"
 
 size="$(gzip -dc "$tmp" | wc -c)"
-if [ "$size" -lt 200 ] || ! gzip -dc "$tmp" | head -n 5 | grep -q 'PostgreSQL database dump'; then
+# O cabeçalho é lido em substituição de comando com `|| true`: em dump grande o `head` fecha o pipe, o gzip leva
+# SIGPIPE e o pipefail reprovaria um backup bom.
+header="$(gzip -dc "$tmp" 2>/dev/null | head -n 5 || true)"
+if [ "$size" -lt 200 ] || ! printf '%s' "$header" | grep -q 'PostgreSQL database dump'; then
   echo "ERRO: o dump veio vazio ou inválido ($size bytes); nada foi mantido." >&2
   exit 1
 fi
