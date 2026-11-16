@@ -31,7 +31,7 @@ import {
   type RevisionAuthor,
   type RevisionType,
   type SaveOption,
-  type SearchHit,
+  type NoteSearchHit,
   type TreeFolder,
 } from "./types";
 import { diffLines, extractTags, fakeSha256, hashText, parseEmbeds, parseWikilinks, splitFrontmatter } from "./wiki";
@@ -419,47 +419,38 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   }
 
   // --- busca -------------------------------------------------------------------------------
-  function search(params: URLSearchParams): SearchHit[] {
+  function search(params: URLSearchParams): NoteSearchHit[] {
     const q = (params.get("q") ?? "").trim().toLowerCase();
     if (!q) return [];
-    const hits: SearchHit[] = [];
+    const library = params.get("library");
+    const hits: Array<NoteSearchHit & { score: number }> = [];
     for (const n of db.notes) {
       if (n.status !== "ativa") continue;
-      if (params.get("library_id") && n.library_id !== params.get("library_id")) continue;
+      if (library && n.library_id !== library && db.libraries.find((l) => l.id === n.library_id)?.slug !== library) continue;
       if (params.get("area") && n.area !== params.get("area")) continue;
       if (params.get("subarea") && n.subarea !== params.get("subarea")) continue;
-      if (params.get("tag") && !n.tags.includes(params.get("tag")!)) continue;
-      const lines = n.body.split("\n");
-      let heading = "";
       let snippet = "";
       let score = n.title.toLowerCase().includes(q) ? 2 : 0;
-      for (const line of lines) {
-        if (/^#{1,6} /.test(line)) heading = line.replace(/^#+ /, "");
+      for (const line of n.body.split("\n")) {
         const count = line.toLowerCase().split(q).length - 1;
         if (count && !snippet) snippet = line;
         score += count;
       }
       if (!score) continue;
-      if (!snippet) snippet = n.title;
-      const highlights: Array<[number, number]> = [];
-      const lower = snippet.toLowerCase();
-      for (let i = lower.indexOf(q); i >= 0; i = lower.indexOf(q, i + q.length)) highlights.push([i, i + q.length]);
       hits.push({
-        note_id: n.id,
-        revision: n.current_revision,
-        title: n.title,
+        id: n.id,
         library_id: n.library_id,
-        folder_path: n.folder_path,
+        slug: n.slug,
+        title: n.title,
         area: n.area,
         subarea: n.subarea,
-        heading,
-        snippet,
-        highlights,
+        snippet: snippet || n.title,
+        updated_at: n.updated_at,
         score,
       });
     }
     hits.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
-    return hits.slice(0, Number(params.get("limit") ?? 10));
+    return hits.slice(0, Number(params.get("limit") ?? 10)).map(({ score: _s, ...hit }) => hit);
   }
 
   // --- anexos ------------------------------------------------------------------------------
@@ -700,7 +691,10 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           for (const t of n.tags) counts.set(t, (counts.get(t) ?? 0) + 1);
       return json([...counts].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)));
     }
-    if (is("GET", "search")) return json({ mode: "text", results: search(params) });
+    if (is("GET", "search")) {
+      const items = search(params);
+      return json({ mode: "text", items, total: items.length });
+    }
     if (is("GET", "taxonomy")) return json(db.taxonomy);
     if (is("GET", "deliveries")) {
       const list = db.deliveries

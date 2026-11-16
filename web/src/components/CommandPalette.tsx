@@ -16,13 +16,16 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type JSX } from "react";
 
-import { api } from "../api/client";
-import type { Citation, LibraryEntry } from "../types";
+import { apiV1 } from "../api/v1/instance";
+import type { NoteSearchHit } from "../api/v1";
+import type { LibraryEntry } from "../types";
 
 export interface CommandPaletteProps {
   entries: LibraryEntry[];
   onClose: () => void;
   onOpenPath: (path: string, line?: number) => void;
+  /** Abre uma nota pelo id (resultado da busca no conteúdo). */
+  onOpenNote?: (id: string) => void;
   onNewNote: () => void;
   /** Ausente: o banco só guarda notas Markdown. */
   onNewDiagram?: () => void;
@@ -52,6 +55,7 @@ export function CommandPalette({
   entries,
   onClose,
   onOpenPath,
+  onOpenNote,
   onNewNote,
   onNewDiagram,
   onNewLibrary,
@@ -67,7 +71,7 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
-  const [hits, setHits] = useState<Citation[]>([]);
+  const [hits, setHits] = useState<NoteSearchHit[]>([]);
   const [searchNote, setSearchNote] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -84,11 +88,11 @@ export function CommandPalette({
       return;
     }
     const timer = setTimeout(() => {
-      api
-        .search(q, 8)
+      apiV1.search
+        .query({ q, limit: 8 })
         .then((res) => {
-          setHits(res.results);
-          setSearchNote(res.mode === "text" ? "busca textual (sem embeddings)" : null);
+          setHits(res.items);
+          setSearchNote("busca textual");
         })
         .catch((err) => {
           setHits([]);
@@ -116,13 +120,12 @@ export function CommandPalette({
         run: close(() => onOpenPath(e.path)),
       }));
     const content: Item[] = hits.map((h) => ({
-      id: `hit:${h.chunk_id}`,
+      id: `hit:${h.id}`,
       group: "No conteúdo",
-      label: h.heading ? `${h.title} › ${h.heading}` : h.title,
-      hint: `${h.path}:${h.start_line}`,
+      label: h.title,
       snippet: h.snippet,
       icon: <Search size={14} aria-hidden="true" />,
-      run: close(() => onOpenPath(h.path, h.kind === "markdown" ? h.start_line : undefined)),
+      run: close(() => onOpenNote?.(h.id)),
     }));
     type Cmd = Item & { handler?: () => void };
     const commands: Item[] = ([
@@ -148,6 +151,7 @@ export function CommandPalette({
     query,
     onClose,
     onOpenPath,
+    onOpenNote,
     onNewNote,
     onNewDiagram,
     onNewLibrary,
