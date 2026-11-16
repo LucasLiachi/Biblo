@@ -70,7 +70,7 @@ Barreiras (`api/app/middlewares/security.py`, `main.py`):
 - `Origin` fora da lista ou `Sec-Fetch-Site: cross-site` → 403.
 - CSP, `nosniff`, `X-Frame-Options: DENY` e `Referrer-Policy: no-referrer` em toda resposta.
 
-## Índice (`api/app/schema.sql`, `db.py`)
+## Índice (`api/app/db/migrations/`, `db/__init__.py`)
 
 | Tabela | Conteúdo |
 | :--- | :--- |
@@ -79,8 +79,9 @@ Barreiras (`api/app/middlewares/security.py`, `main.py`):
 | `links` | `source_id`, `target_key` (alvo normalizado do `[[wikilink]]`) |
 | `index_meta` | `schema_version`, provedor, modelo e dimensão de embeddings |
 
-O índice é derivado do disco. Na subida, se `schema_version` difere de `SCHEMA_VERSION`, as tabelas são recriadas e as
-bibliotecas são reindexadas.
+O schema evolui por migrações versionadas (`NNNN_nome.sql`), aplicadas na subida; migração falha impede a API de subir.
+O conhecimento (notas, revisões, anexos) mora no schema `biblo` e é a fonte da verdade; nunca é recriado. Este índice
+legado é derivado e descartável: se `schema_version` difere de `INDEX_VERSION`, só ele é esvaziado e reconstruído.
 
 ## Indexador (`api/app/services/indexer.py`)
 

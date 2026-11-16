@@ -103,7 +103,7 @@ describe("MarkdownPreview: wikilinks e embeds (CA1)", () => {
   it("embute a imagem anexada pelo cliente v1", async () => {
     const { article } = await setup(FIXTURE_IDS.transformers);
     await vi.waitFor(() =>
-      expect(article.querySelector<HTMLImageElement>(".md-embed img")?.getAttribute("src")).toBe(`/api/v1/attachments/${FIXTURE_IDS.attachmentPng}`),
+      expect(article.querySelector<HTMLImageElement>(".md-embed img")?.getAttribute("src")).toBe(`/api/v1/attachments/${FIXTURE_IDS.attachmentPng}/content`),
     );
   });
 

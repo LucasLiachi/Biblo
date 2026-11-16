@@ -304,7 +304,7 @@ export function createApiV1(options: ApiV1Options = {}) {
         return json<Attachment>("/attachments", { method: "POST", form });
       },
       /** URL do conteúdo (para `<img src>`, download). Não chama a rede. */
-      url: (id: Id) => `${base}/attachments/${seg(id)}`,
+      url: (id: Id) => `${base}/attachments/${seg(id)}/content`,
     },
 
     tags: {

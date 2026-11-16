@@ -8,6 +8,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+import asyncpg
+
 from app.services.notes_shared import FieldErrors
 
 # AAAA-MM-DD_AREA_SUB_TIPO_nome-do-conceito_vNN (o importador usa a mesma forma).
@@ -46,3 +48,18 @@ def validate_new(errors: FieldErrors, data: dict[str, Any]) -> None:
         errors.add(("subarea",), "A subárea é obrigatória nesta biblioteca (CONTRATO).", "missing")
     check_slug(errors, data["slug"], data.get("area"), data.get("subarea"))
     check_frontmatter(errors, data.get("frontmatter") or {})
+
+
+async def check_taxonomy(conn: asyncpg.Connection, errors: FieldErrors, area: str | None, subarea: str | None) -> None:
+    """Destino de entrega: área e subárea obrigatórias e existentes na taxonomia (subárea dentro da área)."""
+    if area is None:
+        errors.add(("area",), "A área é obrigatória.", "missing")
+    elif not await conn.fetchval("SELECT EXISTS (SELECT 1 FROM biblo.taxonomy_areas WHERE code = $1)", area):
+        errors.add(("area",), f"Área '{area}' não existe na taxonomia.")
+        return
+    if subarea is None:
+        errors.add(("subarea",), "A subárea é obrigatória.", "missing")
+    elif area is not None and not await conn.fetchval(
+        "SELECT EXISTS (SELECT 1 FROM biblo.taxonomy_subareas WHERE area_code = $1 AND code = $2)", area, subarea
+    ):
+        errors.add(("subarea",), f"Subárea '{subarea}' não pertence à área '{area}'.")

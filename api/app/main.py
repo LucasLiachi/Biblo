@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app import db
 from app.config import settings
+from app.db.migrator import MigrationError
 from app.middlewares.security import SecurityMiddleware
 from app.routers.attachments import router as attachments_router
 from app.routers.chat import router as chat_router
@@ -48,7 +49,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
         except Exception as exc:
             log.error("Provisionamento dos tokens de serviço (Vegapunk e Athena) falhou (%s).", type(exc).__name__)
-    except Exception as exc:  # API segue servindo as bibliotecas mesmo sem banco
+    except MigrationError:  # banco existe mas a migração falhou: subir assim serviria dados num schema errado
+        await db.close()
+        raise
+    except Exception as exc:  # só indisponibilidade de conexão é tolerada
         log.error("Banco indisponível (%s). Edição funciona; busca e chat ficam desativados.", exc)
         connection_pool = None
     indexer = Indexer(connection_pool)
@@ -77,7 +81,7 @@ app.add_middleware(
     allow_origins=settings.ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE"],
-    allow_headers=["Content-Type", "If-Match", "X-Biblo-Token"],
+    allow_headers=["Content-Type", "If-Match", "X-Biblo-Token", "Idempotency-Key", "Authorization"],
     expose_headers=["ETag"],
 )
 # Anti-DNS-rebinding: só aceita Host conhecido (a porta é ignorada pelo middleware).
