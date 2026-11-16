@@ -44,7 +44,10 @@ async def resolve_link(
 @router.get("/graph/local")
 async def graph_local(note_id: UUID, depth: int = Query(1, ge=1, le=2), pool: asyncpg.Pool = Depends(get_pool)) -> dict[str, Any]:
     async with pool.acquire() as conn:
-        return await lg.local_graph(conn, await _note(conn, note_id), depth)
+        note = await _note(conn, note_id)
+        if note["status"] != "ativa":  # o grafo só tem notas ativas: central arquivada não tem nó
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Nota não encontrada no grafo (arquivada).")
+        return await lg.local_graph(conn, note, depth)
 
 
 @router.get("/graph")

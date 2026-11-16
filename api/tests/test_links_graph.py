@@ -105,7 +105,15 @@ def conn_fixture() -> FakeConn:
     ref = {"library_id": LIB, "area": None, "subarea": None, "status": "ativa"}
     return FakeConn(
         {
-            lg.NOTE_SQL: [{"id": A, "library_id": LIB, "title": "Attention", "body": "ver [[Embeddings#Def|emb]] e [[sumiu]]"}],
+            lg.NOTE_SQL: [
+                {
+                    "id": A,
+                    "library_id": LIB,
+                    "title": "Attention",
+                    "status": "ativa",
+                    "body": "ver [[Embeddings#Def|emb]] e [[sumiu]]",
+                }
+            ],
             lg.OUTGOING_SQL: [
                 {"target_key": "embeddings", "target_note_id": B, "target_title": "Embeddings"},
                 {"target_key": "sumiu", "target_note_id": None, "target_title": None},
@@ -191,4 +199,25 @@ async def test_routes_require_authentication() -> None:
     app.dependency_overrides.pop(require_read, None)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as c:
         for path in (f"/api/v1/notes/{A}/links", f"/api/v1/notes/{A}/backlinks", "/api/v1/tags", "/api/v1/graph"):
+            assert (await c.get(path)).status_code == 401, path
+
+
+async def test_link_to_archived_target_is_reported_broken(client: httpx.AsyncClient, conn: FakeConn) -> None:
+    # O join já filtra alvo ativo (t.title nulo) mas o id antigo continua em note_links: não pode vazar.
+    conn.data[lg.OUTGOING_SQL] = [{"target_key": "velha", "target_note_id": B, "target_title": None}]
+    out = (await client.get(f"/api/v1/notes/{A}/links")).json()["outgoing"]
+    assert out[0]["target_note_id"] is None and out[0]["target_title"] is None
+    assert "t.id::text AS target_note_id" in lg.OUTGOING_SQL
+
+
+async def test_local_graph_of_archived_center_is_404(client: httpx.AsyncClient, conn: FakeConn) -> None:
+    conn.data[lg.NOTE_SQL] = [{"id": A, "library_id": LIB, "title": "X", "body": "", "status": "arquivada"}]
+    assert (await client.get(f"/api/v1/graph/local?note_id={A}")).status_code == 404
+    assert (await client.get(f"/api/v1/notes/{A}/links")).status_code == 200  # leitura da própria nota segue valendo
+
+
+async def test_resolve_and_local_graph_require_authentication() -> None:
+    app.dependency_overrides.pop(require_read, None)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as c:
+        for path in (f"/api/v1/links/resolve?library_id={LIB}&target=x", f"/api/v1/graph/local?note_id={A}"):
             assert (await c.get(path)).status_code == 401, path

@@ -20,10 +20,13 @@ SNIPPET_CHARS = 200
 
 REF_COLUMNS = "n.id::text AS id, n.library_id::text AS library_id, n.slug, n.title, n.area, n.subarea, n.status"
 
-NOTE_SQL = "SELECT n.id::text AS id, n.library_id::text AS library_id, n.title, n.body FROM biblo.notes n WHERE n.id = $1::uuid"
+NOTE_SQL = (
+    "SELECT n.id::text AS id, n.library_id::text AS library_id, n.title, n.body, n.status"
+    " FROM biblo.notes n WHERE n.id = $1::uuid"
+)
 
 OUTGOING_SQL = """
-SELECT l.target_key, l.target_note_id::text AS target_note_id, t.title AS target_title
+SELECT l.target_key, t.id::text AS target_note_id, t.title AS target_title
 FROM biblo.note_links l LEFT JOIN biblo.notes t ON t.id = l.target_note_id AND t.status = 'ativa'
 WHERE l.source_note_id = $1::uuid ORDER BY l.target_key
 """
@@ -120,8 +123,8 @@ async def outgoing(conn: asyncpg.Connection, note: Mapping[str, Any]) -> list[di
                 "target_key": r["target_key"],
                 "section": section,
                 "alias": alias,
-                "target_note_id": r["target_note_id"],
-                "target_title": r["target_title"] if r["target_note_id"] else None,
+                "target_note_id": r["target_note_id"] if r["target_title"] is not None else None,
+                "target_title": r["target_title"],
             }
         )
     return out
