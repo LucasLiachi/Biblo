@@ -1,17 +1,11 @@
 import { signalNeedsLogin } from "./v1/client";
-import type { ChatMessage, Citation, IndexStatus, LibraryEntry, LinksInfo, LocalGraphData, LLMSettings, LLMSettingsInput } from "../types";
+import type { ChatMessage, Citation, IndexStatus, LLMSettings, LLMSettingsInput } from "../types";
 
-export class ApiError extends Error {
-  constructor(public status: number, message: string, public detail?: unknown) {
-    super(message);
-  }
-}
+import { ApiError, ConflictError } from "./errorsLegacy";
+import { createPathApi } from "./pathApi";
+import { apiV1 } from "./v1/instance";
 
-export class ConflictError extends ApiError {
-  constructor(public theirs: string, public theirsEtag: string) {
-    super(409, "O arquivo foi modificado fora do Biblo.");
-  }
-}
+export { ApiError, ConflictError };
 
 const BASE = "/api";
 let sessionPromise: Promise<void> | null = null;
@@ -76,87 +70,12 @@ const json = (body: unknown): RequestInit => ({
 const q = (params: Record<string, string>) => new URLSearchParams(params).toString();
 
 export const api = {
-  async libraries(): Promise<string[]> {
-    return (await (await request("/libraries")).json()).libraries;
-  },
-
-  async createLibrary(name: string): Promise<string> {
-    return (await (await request("/libraries", json({ name }))).json()).name;
-  },
-
-  async tree(): Promise<LibraryEntry[]> {
-    return (await (await request("/files/tree")).json()).tree;
-  },
-
-  async readFile(path: string): Promise<{ content: string; etag: string }> {
-    const res = await request(`/files?${q({ path })}`);
-    return { content: await res.text(), etag: (res.headers.get("ETag") ?? "").replace(/"/g, "") };
-  },
-
-  async createFile(path: string, content: string): Promise<{ path: string; etag: string }> {
-    return (await request("/files", json({ path, content }))).json();
-  },
-
-  async saveFile(path: string, content: string, etag: string): Promise<string> {
-    try {
-      const res = await request(`/files?${q({ path })}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json", "If-Match": `"${etag}"` },
-        body: JSON.stringify({ content }),
-      });
-      return (await res.json()).etag;
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
-        const d = err.detail as { current_content: string; current_etag: string };
-        throw new ConflictError(d.current_content, d.current_etag);
-      }
-      throw err;
-    }
-  },
-
-  async deleteFile(path: string): Promise<void> {
-    await request(`/files?${q({ path })}`, { method: "DELETE" });
-  },
-
-  async move(source: string, destination: string): Promise<string> {
-    return (await (await request("/files/move", json({ source, destination }))).json()).path;
-  },
-
-  async createFolder(path: string): Promise<void> {
-    await request("/folders", json({ path }));
-  },
-
-  async deleteFolder(path: string, recursive: boolean): Promise<void> {
-    await request(`/folders?${q({ path, recursive: String(recursive) })}`, { method: "DELETE" });
-  },
-
-  /** Envia uma imagem para `folder` (ex.: "acervo/assets") e devolve o caminho completo. */
-  async uploadAsset(file: File, folder: string): Promise<string> {
-    const form = new FormData();
-    form.append("file", file);
-    return (await (await request(`/assets?${q({ folder })}`, { method: "POST", body: form })).json()).path;
-  },
-
-  assetUrl(path: string): string {
-    return `${BASE}/assets?${q({ path })}`;
-  },
+  ...createPathApi(apiV1),
 
   async search(query: string, limit = 10, library?: string): Promise<{ mode: string; results: Citation[] }> {
     const params: Record<string, string> = { q: query, limit: String(limit) };
     if (library) params.library = library;
     return (await request(`/search?${q(params)}`)).json();
-  },
-
-  async links(path: string): Promise<LinksInfo> {
-    return (await request(`/links?${q({ path })}`)).json();
-  },
-
-  async graphLocal(path: string, depth = 1): Promise<LocalGraphData> {
-    return (await request(`/graph/local?${q({ path, depth: String(depth) })}`)).json();
-  },
-
-  async resolveLink(target: string, library: string): Promise<string | null> {
-    return (await (await request(`/links/resolve?${q({ target, library })}`)).json()).path;
   },
 
   async models(): Promise<string[]> {

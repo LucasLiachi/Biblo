@@ -13,7 +13,7 @@ vi.mock("../api/client", () => ({
     links: vi.fn(() => new Promise(() => undefined)),
     graphLocal: vi.fn(() => new Promise(() => undefined)),
     uploadAsset: vi.fn(async () => "acervo/assets/colada.png"),
-    assetUrl: (p: string) => `/api/assets?path=${encodeURIComponent(p)}`,
+    assetUrl: (p: string) => `/api/v1/attachments/${encodeURIComponent(p)}/content`,
   },
 }));
 vi.mock("../lib/mermaid", () => ({ renderMermaid: vi.fn(async () => "<svg></svg>") }));

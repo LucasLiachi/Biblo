@@ -37,7 +37,7 @@ vi.mock("./components/MarkdownEditor", () => ({
 }));
 
 const SLUG = "2026-06-12_TEC_IA_CORE_transformers-arquitetura_v01";
-const FILE = `second-brain/knowledge/TEC_Tecnologia/IA_Inteligencia-Artificial/${SLUG}.md`;
+const FOLDERS = ["second-brain", "knowledge", "TEC_Tecnologia", "IA_Inteligencia-Artificial"];
 
 let mock: MockApi;
 let calls: Array<[string, string]>;
@@ -59,13 +59,6 @@ function stub(authenticated = true, files?: (method: string, url: string) => Res
     if (custom) return custom;
     if (url === "/api/session" || url.startsWith("/api/v1/")) return mock.fetch(url, init);
     if (!mock.session.authenticated) return jsonRes({ detail: "Sessão inválida." }, 401);
-    if (url.startsWith("/api/files/tree"))
-      return jsonRes({
-        tree: [
-          { path: "second-brain", name: "second-brain", type: "library" },
-          { path: FILE, name: `${SLUG}.md`, type: "file", kind: "markdown" },
-        ],
-      });
     if (url.startsWith("/api/index/status")) return jsonRes({ status: "idle", db_connected: true, total_documents: 0 });
     if (url.startsWith("/api/models")) return jsonRes({ models: [] });
     return jsonRes({});
@@ -84,7 +77,7 @@ afterEach(() => {
 async function openNote() {
   await waitFor(() => expect(screen.getAllByRole("button", { name: "Sair" }).length).toBeGreaterThan(0));
   const tree = await screen.findByRole("tree", { name: "Bibliotecas" });
-  fireEvent.click(await within(tree).findByText("second-brain"));
+  for (const name of FOLDERS) fireEvent.click(await within(tree).findByText(name));
   fireEvent.click(await within(tree).findByText(`${SLUG}.md`));
   await screen.findByRole("group", { name: "Salvamento da nota" });
   await waitFor(() => expect((screen.getByLabelText("Editor") as HTMLTextAreaElement).value).toContain("Arquitetura Transformer"));
@@ -95,7 +88,7 @@ const escape = (name: string) => fireEvent.keyDown(screen.getByRole("dialog", { 
 const key = (init: KeyboardEventInit) => fireEvent.keyDown(window, init);
 
 describe("App: nota do banco (API v1)", () => {
-  it("abre pela árvore, grava com um só Ctrl+S (uma revisão manual, sem PUT /api/files)", async () => {
+  it("abre pela árvore, grava com um só Ctrl+S (uma revisão manual,)", async () => {
     stub();
     render(<App />);
     await openNote();
@@ -105,19 +98,7 @@ describe("App: nota do banco (API v1)", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(patches().length).toBe(1);
     expect(mock.db.notes.find((n) => n.id === FIXTURE_IDS.transformers)!.body).toBe("texto novo");
-    expect(calls.some(([m, u]) => m === "PUT" && u.startsWith("/api/files"))).toBe(false);
-  });
-
-  it("sem nota no banco para o arquivo, cai no editor de arquivos", async () => {
-    stub(true, (m, u) => (u.startsWith("/api/files?") && m === "GET" ? new Response("# Solto\n", { status: 200, headers: { ETag: '"e1"' } }) : undefined));
-    mock.db.notes.length = 0;
-    render(<App />);
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Sair" }).length).toBeGreaterThan(0));
-    const tree = await screen.findByRole("tree", { name: "Bibliotecas" });
-    fireEvent.click(await within(tree).findByText("second-brain"));
-    fireEvent.click(await within(tree).findByText(`${SLUG}.md`));
-    expect(await screen.findByLabelText("Editor")).toBeTruthy();
-    expect(screen.queryByRole("group", { name: "Salvamento da nota" })).toBeNull();
+    expect(calls.some(([, u]) => u.startsWith("/api/files"))).toBe(false);
   });
 });
 
@@ -232,7 +213,7 @@ describe("App: menu do conhecimento e paleta", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Busca e comandos" })).toBeNull());
 
     const tree = await screen.findByRole("tree", { name: "Bibliotecas" });
-    fireEvent.click(await within(tree).findByText("second-brain"));
+    for (const name of FOLDERS) fireEvent.click(await within(tree).findByText(name));
     fireEvent.click(await within(tree).findByText(`${SLUG}.md`));
     await screen.findByRole("group", { name: "Salvamento da nota" });
     expect(screen.getByRole("button", { name: /Único/ }).className).toContain("active");

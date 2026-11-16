@@ -17,7 +17,7 @@ describe("renderMarkdown", () => {
   });
 
   it("serve imagens da biblioteca pela API", () => {
-    expect(renderMarkdown("![logo](assets/logo.png)", "acervo")).toContain('src="/api/assets?path=acervo%2Fassets%2Flogo.png"');
+    expect(renderMarkdown("![logo](assets/logo.png)", "acervo")).toMatch(/src="\/api\/v1\/attachments\/[^"]+\/content"/);
   });
 
   it("transforma [[wikilinks]] em links com alias e seção", () => {

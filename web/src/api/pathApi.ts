@@ -1,0 +1,289 @@
+/**
+ * Camada caminho -> id sobre a API v1 (KB-T10). A tela continua falando em caminhos
+ * (`biblioteca/pasta/arquivo.md`); aqui cada caminho vira o id do banco, montado a partir de
+ * `GET /api/v1/libraries/{id}/tree`. Nada toca o disco.
+ */
+import type { LibraryEntry, LinksInfo, LocalGraphData } from "../types";
+import { baseName, joinPath, parentOf, stripExtension } from "../lib/paths";
+import { parseNoteText, serializeNote } from "../lib/noteText";
+import { ApiError, ConflictError } from "./errorsLegacy";
+import { ApiV1Error, ConflictError as ConflictErrorV1, type ApiV1, type Library, type LibraryTree, type Note, type TreeFolder } from "./v1";
+
+const notFound = (what: string) => new ApiError(404, `${what} não encontrado.`);
+
+function wrap(err: unknown): never {
+  if (err instanceof ApiError) throw err;
+  if (err instanceof ApiV1Error) throw new ApiError(err.status, err.message, err.detail);
+  throw err;
+}
+
+export function createPathApi(v1: ApiV1, base = "/api/v1") {
+  const libs = new Map<string, Library>(); // slug -> biblioteca
+  const folderIds = new Map<string, string>(); // caminho -> id da pasta
+  const noteIds = new Map<string, string>(); // caminho -> id da nota
+  const notePaths = new Map<string, string>(); // id da nota -> caminho
+  const attachmentIds = new Map<string, string>(); // biblioteca/nome -> id
+
+  async function loadLibraries(): Promise<Library[]> {
+    const list = await v1.libraries.list();
+    libs.clear();
+    for (const l of list) libs.set(l.slug, l);
+    return list;
+  }
+
+  function indexTree(lib: Library, tree: LibraryTree, out: LibraryEntry[]): void {
+    out.push({ path: lib.slug, name: lib.slug, type: "library" });
+    const walk = (folders: TreeFolder[]) => {
+      for (const f of folders) {
+        const path = `${lib.slug}/${f.path}`;
+        folderIds.set(path, f.id);
+        out.push({ path, name: f.name, type: "directory" });
+        for (const n of f.notes) addNote(lib, `${path}/${n.slug}.md`, n, out);
+        walk(f.folders);
+      }
+    };
+    walk(tree.folders);
+    for (const n of tree.notes) addNote(lib, `${lib.slug}/${n.slug}.md`, n, out);
+  }
+
+  function addNote(_lib: Library, path: string, n: { id: string; slug: string }, out: LibraryEntry[]): void {
+    noteIds.set(path, n.id);
+    notePaths.set(n.id, path);
+    out.push({ path, name: `${n.slug}.md`, type: "file", kind: "markdown" });
+  }
+
+  async function tree(): Promise<LibraryEntry[]> {
+    try {
+      const list = await loadLibraries();
+      folderIds.clear();
+      noteIds.clear();
+      notePaths.clear();
+      const out: LibraryEntry[] = [];
+      for (const lib of list) {
+        const t = await v1.libraries.tree(lib.id);
+        indexTree(lib, t, out);
+        try {
+          for (const a of await v1.attachments.list({ library_id: lib.id })) attachmentIds.set(`${lib.slug}/${a.name}`, a.id);
+        } catch {
+          /* anexos são opcionais para a árvore */
+        }
+      }
+      return out;
+    } catch (err) {
+      return wrap(err);
+    }
+  }
+
+  async function noteId(path: string): Promise<string> {
+    if (!noteIds.has(path)) await tree();
+    const id = noteIds.get(path);
+    if (!id) throw notFound(path);
+    return id;
+  }
+
+  async function libraryOfPath(path: string): Promise<Library> {
+    const slug = path.split("/")[0];
+    if (!libs.has(slug)) await loadLibraries();
+    const lib = libs.get(slug);
+    if (!lib) throw notFound(`Biblioteca ${slug}`);
+    return lib;
+  }
+
+  /** Id da pasta (`null` = raiz da biblioteca). */
+  async function folderId(path: string): Promise<string | null> {
+    if (!path.includes("/")) return null;
+    if (!folderIds.has(path)) await tree();
+    const id = folderIds.get(path);
+    if (!id) throw notFound(`Pasta ${path}`);
+    return id;
+  }
+
+  const etagOf = (n: Pick<Note, "current_revision">) => String(n.current_revision);
+  const asText = (n: Note) => serializeNote(n.frontmatter, n.body);
+
+  async function run<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (err) {
+      return wrap(err);
+    }
+  }
+
+  return {
+    async libraries(): Promise<string[]> {
+      return run(async () => (await loadLibraries()).map((l) => l.slug));
+    },
+
+    async createLibrary(name: string): Promise<string> {
+      return run(async () => (await v1.libraries.create({ slug: name, name })).slug);
+    },
+
+    tree,
+
+    async readFile(path: string): Promise<{ content: string; etag: string }> {
+      return run(async () => {
+        const note = await v1.notes.get(await noteId(path));
+        return { content: asText(note), etag: etagOf(note) };
+      });
+    },
+
+    async createFile(path: string, content: string): Promise<{ path: string; etag: string }> {
+      if (!path.toLowerCase().endsWith(".md")) throw new ApiError(400, "Só notas Markdown ficam no banco do Biblo.");
+      return run(async () => {
+        const lib = await libraryOfPath(path);
+        const parsed = parseNoteText(content);
+        const slug = stripExtension(baseName(path));
+        const note = await v1.notes.create({
+          library_id: lib.id,
+          folder_id: await folderId(parentOf(path)),
+          slug,
+          title: parsed.title ?? slug,
+          frontmatter: parsed.frontmatter,
+          body: parsed.body,
+          save: { type: "manual" },
+        });
+        noteIds.set(path, note.id);
+        notePaths.set(note.id, path);
+        return { path, etag: etagOf(note) };
+      });
+    },
+
+    async saveFile(path: string, content: string, etag: string): Promise<string> {
+      try {
+        const id = await noteId(path);
+        const parsed = parseNoteText(content);
+        const note = await v1.notes.update(id, { frontmatter: parsed.frontmatter, body: parsed.body }, Number(etag), { type: "autosave" });
+        return etagOf(note);
+      } catch (err) {
+        if (err instanceof ConflictErrorV1 && err.current) {
+          throw new ConflictError(serializeNote(err.current.frontmatter, err.current.body), String(err.current.number));
+        }
+        return wrap(err);
+      }
+    },
+
+    /** Excluir = arquivar (K4). */
+    async deleteFile(path: string): Promise<void> {
+      await run(async () => {
+        const id = await noteId(path);
+        const note = await v1.notes.get(id);
+        await v1.notes.archive(id, note.current_revision);
+      });
+    },
+
+    async move(source: string, destination: string): Promise<string> {
+      return run(async () => {
+        if (!source.includes("/")) throw new ApiError(400, "Renomear ou mover a biblioteca não é suportado.");
+        if (source.toLowerCase().endsWith(".md")) {
+          const id = await noteId(source);
+          let note = await v1.notes.get(id);
+          const newSlug = stripExtension(baseName(destination));
+          if (newSlug !== note.slug) note = (await v1.notes.rename(id, { slug: newSlug }, note.current_revision)).note;
+          if (parentOf(destination) !== parentOf(source)) {
+            note = await v1.notes.move(id, { folder_id: await folderId(parentOf(destination)) }, note.current_revision);
+          }
+          await tree();
+          return destination;
+        }
+        const id = await folderId(source);
+        if (!id) throw notFound(source);
+        const patch: { name?: string; parent_id?: string | null } = {};
+        if (baseName(destination) !== baseName(source)) patch.name = baseName(destination);
+        if (parentOf(destination) !== parentOf(source)) patch.parent_id = await folderId(parentOf(destination));
+        if (Object.keys(patch).length) await v1.folders.update(id, patch);
+        await tree();
+        return destination;
+      });
+    },
+
+    async createFolder(path: string): Promise<void> {
+      await run(async () => {
+        const lib = await libraryOfPath(path);
+        const parent = parentOf(path);
+        await v1.folders.create({ library_id: lib.id, parent_id: await folderId(parent), name: baseName(path) });
+      });
+    },
+
+    /** Recursivo: arquiva as notas da pasta e apaga as subpastas, da mais funda para a raiz (se o banco recusar, o erro sobe). */
+    async deleteFolder(path: string, recursive: boolean): Promise<void> {
+      await run(async () => {
+        const id = await folderId(path);
+        if (!id) throw notFound(path);
+        if (recursive) {
+          const inside = (p: string) => p.startsWith(`${path}/`);
+          for (const [p, nid] of [...noteIds]) {
+            if (!inside(p)) continue;
+            const note = await v1.notes.get(nid);
+            await v1.notes.archive(nid, note.current_revision);
+          }
+          const subs = [...folderIds].filter(([p]) => inside(p)).sort((a, b) => b[0].length - a[0].length);
+          for (const [, fid] of subs) await v1.folders.delete(fid);
+        }
+        await v1.folders.delete(id);
+      });
+    },
+
+    /** Envia a imagem como anexo da biblioteca de `folder` ("biblioteca/assets") e devolve `folder/nome`. */
+    async uploadAsset(file: File, folder: string): Promise<string> {
+      return run(async () => {
+        const lib = await libraryOfPath(folder);
+        const att = await v1.attachments.upload(file, { library_id: lib.id, name: file.name });
+        attachmentIds.set(`${lib.slug}/${att.name}`, att.id);
+        return joinPath(folder, att.name);
+      });
+    },
+
+    /** URL do conteúdo do anexo pelo nome (o cache vem da árvore e dos uploads). */
+    assetUrl(path: string): string {
+      const lib = path.split("/")[0];
+      const id = attachmentIds.get(`${lib}/${baseName(path)}`);
+      return id ? `${base}/attachments/${encodeURIComponent(id)}/content` : `${base}/attachments/desconhecido/content`;
+    },
+
+    async resolveLink(target: string, library: string): Promise<string | null> {
+      return run(async () => {
+        const lib = await libraryOfPath(library);
+        const r = await v1.links.resolve(lib.id, target);
+        if (!r.note_id) return null;
+        if (!notePaths.has(r.note_id)) await tree();
+        return notePaths.get(r.note_id) ?? null;
+      });
+    },
+
+    async links(path: string): Promise<LinksInfo> {
+      return run(async () => {
+        const id = await noteId(path);
+        const [out, back] = await Promise.all([v1.links.outgoing(id), v1.links.backlinks(id)]);
+        if (back.backlinks.some((b) => !notePaths.has(b.note.id)) || out.outgoing.some((o) => o.target_note_id && !notePaths.has(o.target_note_id))) await tree();
+        return {
+          backlinks: back.backlinks.map((b) => ({ path: notePaths.get(b.note.id) ?? b.note.slug, title: b.note.title, kind: "markdown" as const })),
+          outgoing: out.outgoing.map((o) => ({ target: o.target_key, path: o.target_note_id ? (notePaths.get(o.target_note_id) ?? null) : null })),
+        };
+      });
+    },
+
+    async graphLocal(path: string, depth = 1): Promise<LocalGraphData> {
+      return run(async () => {
+        const id = await noteId(path);
+        const g = await v1.graph.local(id, depth === 2 ? 2 : 1);
+        if (g.nodes.some((n) => n.note_id && !notePaths.has(n.note_id))) await tree();
+        const pathOf = (n: { note_id: string | null }) => (n.note_id ? (notePaths.get(n.note_id) ?? null) : null);
+        return {
+          center: path,
+          depth,
+          nodes: g.nodes.map((n) => ({
+            id: n.id,
+            path: pathOf(n),
+            title: n.title,
+            kind: n.unresolved ? null : ("markdown" as const),
+            isCenter: n.is_center,
+            unresolved: n.unresolved,
+          })),
+          edges: g.edges.map((e) => ({ source: e.source, target: e.target, kind: "outgoing" as const })),
+        };
+      });
+    },
+  };
+}
+
+export type PathApi = ReturnType<typeof createPathApi>;
