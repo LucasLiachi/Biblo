@@ -72,9 +72,8 @@ describe("mock server: leitura", () => {
     expect(tags.find((t) => t.name === "ia")?.count).toBeGreaterThanOrEqual(2);
     const res = await api.search.query({ q: "atenção" });
     expect(res.mode).toBe("text");
-    const hit = res.results[0];
-    const [s, e] = hit.highlights[0];
-    expect(hit.snippet.slice(s, e).toLowerCase()).toBe("atenção");
+    expect(res.total).toBe(res.items.length);
+    expect(res.items[0].snippet.toLowerCase()).toContain("atenção");
   });
 
   it("entregas do Vegapunk e o alvo do Desfazer", async () => {

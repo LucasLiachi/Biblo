@@ -194,7 +194,7 @@ describe("serialização", () => {
     await api.revisions.diff("n1", 2, 5);
     await api.graph.local("n1", 2);
     await api.graph.global({ area: "TEC", tag: "ia" });
-    await api.search.query({ q: "atenção", library_id: "lib", limit: 5 });
+    await api.search.query({ q: "atenção", library: "lib", limit: 5 });
     await api.links.outgoing("n1");
     await api.links.backlinks("n1");
     await api.links.resolve("lib", "Transformers");
@@ -207,7 +207,7 @@ describe("serialização", () => {
       "/api/v1/notes/n1/diff?from=2&to=5",
       "/api/v1/graph/local?note_id=n1&depth=2",
       "/api/v1/graph?area=TEC&tag=ia",
-      "/api/v1/search?q=aten%C3%A7%C3%A3o&library_id=lib&limit=5",
+      "/api/v1/search?q=aten%C3%A7%C3%A3o&library=lib&limit=5",
       "/api/v1/notes/n1/links",
       "/api/v1/notes/n1/backlinks",
       "/api/v1/links/resolve?library_id=lib&target=Transformers",

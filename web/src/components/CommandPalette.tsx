@@ -17,14 +17,8 @@ import {
 import { useEffect, useMemo, useRef, useState, type JSX } from "react";
 
 import { apiV1 } from "../api/v1/instance";
+import type { NoteSearchHit } from "../api/v1";
 import type { LibraryEntry } from "../types";
-
-/** Item de `GET /api/v1/search` (notas ativas, busca textual). */
-interface NoteHit {
-  id: string;
-  title: string;
-  snippet: string;
-}
 
 export interface CommandPaletteProps {
   entries: LibraryEntry[];
@@ -77,7 +71,7 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
-  const [hits, setHits] = useState<NoteHit[]>([]);
+  const [hits, setHits] = useState<NoteSearchHit[]>([]);
   const [searchNote, setSearchNote] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -97,8 +91,7 @@ export function CommandPalette({
       apiV1.search
         .query({ q, limit: 8 })
         .then((res) => {
-          const body = res as unknown as { items?: NoteHit[] };
-          setHits(body.items ?? []);
+          setHits(res.items);
           setSearchNote("busca textual");
         })
         .catch((err) => {

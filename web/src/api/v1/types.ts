@@ -318,31 +318,30 @@ export interface GlobalGraphQuery {
 
 export interface SearchQuery {
   q: string;
-  library_id?: Id;
+  /** Slug ou id da biblioteca. */
+  library?: string;
   area?: string;
   subarea?: string;
-  tag?: string;
   limit?: number;
 }
 
-export interface SearchHit {
-  note_id: Id;
-  revision: number;
-  title: string;
+/** Nota que casou com a busca (`services/notes_search.py`); `snippet` é o trecho já truncado. */
+export interface NoteSearchHit {
+  id: Id;
   library_id: Id;
-  folder_path: string;
+  slug: string;
+  title: string;
   area: string | null;
   subarea: string | null;
-  heading: string;
   snippet: string;
-  /** Intervalos `[início, fim)` no `snippet` a destacar. */
-  highlights: Array<[number, number]>;
-  score: number;
+  updated_at: IsoDateTime;
 }
 
+/** Resposta de `GET /api/v1/search`: busca textual nas notas ativas. */
 export interface SearchResult {
-  mode: "hybrid" | "text";
-  results: SearchHit[];
+  mode: "text";
+  items: NoteSearchHit[];
+  total: number;
 }
 
 // --- Entregas do Vegapunk ----------------------------------------------------------------
