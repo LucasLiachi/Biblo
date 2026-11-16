@@ -14,18 +14,9 @@
 
 ## Bibliotecas
 
-- `./bibliotecas` é montado em `/bibliotecas` na API (`LIBRARIES_ROOT`). Cada subpasta do primeiro nível é uma
-  **biblioteca**: a pasta mestra de um conjunto dedicado de materiais.
-- Na raiz só existem bibliotecas. Notas (`.md`/`.markdown`), diagramas (`.excalidraw`), imagens (`png`, `jpg`, `jpeg`,
-  `gif`, `svg`, `webp`) e pastas só podem ser criados dentro de uma biblioteca (`require_inside_library`). Arquivos
-  soltos na raiz não aparecem na árvore nem no índice.
-- Bibliotecas são criadas por `POST /api/libraries` e não são movidas nem excluídas pela API.
-- O primeiro segmento de todo caminho é a biblioteca (`acervo/notas/x.md`).
-- Itens que começam com `.` não aparecem na árvore nem no índice.
-- Excluir move para `<biblioteca>/.lixeira/<AAAAMMDD-HHMMSS>/<caminho dentro da biblioteca>`.
-- Todo caminho passa por `resolve_safe_path` (`api/app/services/library_fs.py`): sem `..`, `.`, `%2e`, caminho
-  absoluto, letra de drive, byte nulo, symlink ou extensão fora da lista.
-- Gravação atômica (arquivo temporário + `os.replace`). O ETag é o SHA-256 do conteúdo.
+- O banco (schema `biblo`) é a fonte das notas, pastas e bibliotecas, servidas pela API v1 (`/api/v1`). A API antiga de
+  arquivos (`/api/files`, `/api/folders`, `/api/assets`, `/api/libraries`, `/api/links`, `/api/graph/local`, `/api/search`)
+  e o mount `./bibliotecas` foram removidos na KB-T08; a pasta `Biblo/bibliotecas/` no host é só histórico (não é lida nem apagada).
 
 ## API
 
@@ -34,7 +25,7 @@ Rotas sob `/api`. Todas, exceto `/api/health` e `/api/session`, exigem o cookie 
 
 | Método | Rota | Resposta |
 | :--- | :--- | :--- |
-| GET | `/health` | `status`, `db_connected`, `libraries_mounted` |
+| GET | `/health` | `status`, `db_connected` |
 | GET | `/session` | 204 + cookie `HttpOnly`, `SameSite=Strict`, `Path=/api` |
 | GET | `/libraries` | `{libraries: [nome]}` |
 | POST | `/libraries` `{name}` | 201 `{name}`; 409 se existe; 400 para nome vazio, oculto, com `/` ou extensão |

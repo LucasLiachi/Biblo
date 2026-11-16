@@ -21,7 +21,6 @@ async def _noop(*_a: Any, **_k: Any) -> None:
 
 @pytest.fixture(autouse=True)
 def _isolate(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
-    monkeypatch.setattr(main.settings, "LIBRARIES_ROOT", tmp_path)
     monkeypatch.setattr(main.llm_settings, "load", lambda: {})
     monkeypatch.setattr(main.llm_settings, "apply", lambda _s: None)
     monkeypatch.setattr(main.db, "close", _noop)

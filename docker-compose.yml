@@ -25,7 +25,6 @@ networks:
 
 x-api-env: &api-env
   BIBLO_ENV: ${BIBLO_ENV:-dev}
-  LIBRARIES_ROOT: /bibliotecas
   DB_USER: ${DB_USER:-biblo}
   DB_PASSWORD: ${DB_PASSWORD:?defina DB_PASSWORD no .env (veja .env.example)}
   DB_NAME: ${DB_NAME:-biblo}
@@ -85,7 +84,6 @@ services:
       - "host.docker.internal:host-gateway"  # Ollama rodando no host
     environment: *api-env
     volumes:
-      - ./bibliotecas:/bibliotecas:rw
       # Token de sessão gerado pela API (data/.session-token, modo 600; leia com: cat Biblo/data/.session-token).
       # Antes do primeiro up o diretório do host precisa existir e ser do usuário do container (1000:1000):
       #   mkdir -p data && chown 1000:1000 data   (ou o mesmo UID/GID de BIBLO_UID/BIBLO_GID)

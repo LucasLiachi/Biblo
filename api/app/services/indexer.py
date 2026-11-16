@@ -82,9 +82,6 @@ class Indexer:
         self.state.pending = len(self._pending)
         self._wake.set()
 
-    def notify(self, absolute_path: str) -> None:
-        """Compatibilidade da API de arquivos (sai no KB-T08): o disco não alimenta mais o índice."""
-
     async def _worker(self) -> None:
         while True:
             await self._wake.wait()

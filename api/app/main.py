@@ -17,14 +17,12 @@ from app.routers.chat import router as chat_router
 from app.routers.clients import router as clients_router
 from app.routers.deliveries import router as deliveries_router
 from app.routers.export import router as export_router
-from app.routers.files import router as files_router
 from app.routers.folders import router as folders_router
 from app.routers.index_routes import router as index_router
 from app.routers.libraries import router as libraries_router
 from app.routers.links_graph import router as links_graph_router
 from app.routers.mcp_routes import router as mcp_router
 from app.routers.notes import router as notes_router
-from app.routers.search import router as search_router
 from app.routers.search import v1_router as search_v1_router
 from app.routers.settings import router as settings_router
 from app.routers.taxonomy import router as taxonomy_router
@@ -36,7 +34,6 @@ log = logging.getLogger("biblo")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    settings.LIBRARIES_ROOT.mkdir(parents=True, exist_ok=True)
     llm_settings.apply(llm_settings.load())
     connection_pool = None
     try:
@@ -92,7 +89,7 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.ALLOWED_HOSTS)
 
 @app.get("/api/health", tags=["Saúde"])
 async def health_check() -> dict[str, object]:
-    return {"status": "ok", "db_connected": db.pool() is not None, "libraries_mounted": settings.LIBRARIES_ROOT.exists()}
+    return {"status": "ok", "db_connected": db.pool() is not None}
 
 
 class SessionLogin(BaseModel):
@@ -153,8 +150,6 @@ async def logout(request: Request) -> Response:
     return response
 
 
-app.include_router(files_router)
-app.include_router(search_router)
 app.include_router(search_v1_router)
 app.include_router(chat_router)
 app.include_router(settings_router)
