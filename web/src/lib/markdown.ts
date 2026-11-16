@@ -74,7 +74,7 @@ function createRenderer(): MarkdownIt {
     return fence(tokens, idx, options, env, self);
   };
 
-  // Imagens só da biblioteca: caminhos relativos viram /api/assets; URLs externas são bloqueadas.
+  // Imagens só da biblioteca: caminhos relativos viram /api/v1/attachments; URLs externas são bloqueadas.
   const image = md.renderer.rules.image!;
   md.renderer.rules.image = (tokens, idx, options, env: { library?: string }, self) => {
     const token = tokens[idx];
@@ -104,7 +104,7 @@ const renderer = createRenderer();
 DOMPurify.addHook("uponSanitizeElement", (node, data) => {
   if (data.tagName === "img") {
     const src = (node as Element).getAttribute("src") ?? "";
-    if (!src.startsWith("/api/assets?") && !src.startsWith("data:image/")) node.parentNode?.removeChild(node);
+    if (!src.startsWith("/api/v1/attachments/") && !src.startsWith("data:image/")) node.parentNode?.removeChild(node);
   }
 });
 

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import { forgetSession } from "./api/client";
+import { apiV1 } from "./api/v1/instance";
 import { signalNeedsLogin } from "./api/v1/client";
 import { createMockApi, type MockApi } from "./api/v1/mock";
 
@@ -23,6 +24,7 @@ const jsonRes = (body: unknown, status = 200) =>
 
 function stub(authenticated: boolean, override?: Override) {
   forgetSession();
+  apiV1.reset();
   mock = createMockApi({ authenticated, token: "certo" });
   calls = [];
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -30,17 +32,8 @@ function stub(authenticated: boolean, override?: Override) {
     calls.push([init.method ?? "GET", url]);
     const custom = override?.(init.method ?? "GET", url);
     if (custom) return custom;
-    if (url === "/api/session") return mock.fetch(url, init);
+    if (url === "/api/session" || url.startsWith("/api/v1/")) return mock.fetch(url, init);
     if (!mock.session.authenticated) return jsonRes({ detail: "Sessão inválida." }, 401);
-    if (url.startsWith("/api/files/tree"))
-      return jsonRes({
-        tree: [
-          { path: "lib", name: "lib", type: "library" },
-          { path: "lib/nota.md", name: "nota.md", type: "file", kind: "markdown" },
-        ],
-      });
-    if (url.startsWith("/api/files?") && (init.method ?? "GET") === "GET")
-      return new Response("# Nota\n", { status: 200, headers: { ETag: '"e1"' } });
     if (url.startsWith("/api/index/status")) return jsonRes({ status: "idle", db_connected: true, total_documents: 0 });
     if (url.startsWith("/api/models")) return jsonRes({ models: [] });
     return jsonRes({});
@@ -92,17 +85,19 @@ describe("App: guarda de sessão", () => {
   });
 });
 
-/** Abre `lib/nota.md` e digita no editor (textarea do mock), sem esperar o autosave. */
+/** Abre a nota transformers e digita no editor (textarea do mock), sem esperar o autosave. */
 async function editNote(text: string) {
   await waitFor(() => expect(screen.getAllByRole("button", { name: "Sair" }).length).toBeGreaterThan(0));
   const tree = await screen.findByRole("tree", { name: "Bibliotecas" });
-  fireEvent.click(await within(tree).findByText("lib"));
-  fireEvent.click(await within(tree).findByText("nota.md"));
-  fireEvent.change(await screen.findByLabelText("Editor"), { target: { value: text } });
+  for (const name of ["second-brain", "knowledge", "TEC_Tecnologia", "IA_Inteligencia-Artificial"]) fireEvent.click(await within(tree).findByText(name));
+  fireEvent.click(await within(tree).findByText("2026-06-12_TEC_IA_CORE_transformers-arquitetura_v01.md"));
+  await screen.findByRole("group", { name: "Salvamento da nota" });
+  await waitFor(() => expect((screen.getByLabelText("Editor") as HTMLTextAreaElement).value).not.toBe(""));
+  fireEvent.change(screen.getByLabelText("Editor"), { target: { value: text } });
 }
 
 const saveFails = (status: number): Override => (method, url) =>
-  method === "PUT" && url.startsWith("/api/files?") ? jsonRes({ detail: "falhou" }, status) : undefined;
+  method === "PATCH" && url.startsWith("/api/v1/notes/") ? jsonRes({ detail: "falhou" }, status) : undefined;
 
 describe("App: Sair sem perder texto", () => {
   it("gravação falha (500): pede confirmação; Cancelar mantém a sessão e o texto", async () => {
@@ -150,9 +145,12 @@ describe("App: Sair sem perder texto", () => {
     stub(true);
     render(<App />);
     await editNote("texto novo");
+    fireEvent.keyDown(window, { key: "s", code: "KeyS", ctrlKey: true });
+    await waitFor(() => expect(calls.some(([m, u]) => m === "PATCH" && u.startsWith("/api/v1/notes/"))).toBe(true));
+    await waitFor(() => expect(screen.getByRole("group", { name: "Salvamento da nota" }).textContent).toMatch(/salv|gravad/i));
     fireEvent.click(screen.getAllByRole("button", { name: "Sair" })[0]);
     expect(await screen.findByRole("dialog", { name: "Entrar no Biblo" })).toBeTruthy();
-    expect(calls).toContainEqual(["PUT", "/api/files?path=lib%2Fnota.md"]);
+    expect(calls.some(([m, u]) => m === "PATCH" && u.startsWith("/api/v1/notes/"))).toBe(true);
   });
 });
 

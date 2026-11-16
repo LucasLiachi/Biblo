@@ -24,7 +24,8 @@ export interface CommandPaletteProps {
   onClose: () => void;
   onOpenPath: (path: string, line?: number) => void;
   onNewNote: () => void;
-  onNewDiagram: () => void;
+  /** Ausente: o banco só guarda notas Markdown. */
+  onNewDiagram?: () => void;
   onNewLibrary: () => void;
   onToggleTheme: () => void;
   onQuickSwitcher?: () => void;
@@ -134,7 +135,7 @@ export function CommandPalette({
       { id: "cmd:global-graph", group: "Comandos", label: "Grafo global do conhecimento", icon: <Network size={14} aria-hidden="true" />, handler: onOpenGlobalGraph, run: close(onOpenGlobalGraph) },
       { id: "cmd:health", group: "Comandos", label: "Saúde do conhecimento", icon: <Activity size={14} aria-hidden="true" />, handler: onOpenHealth, run: close(onOpenHealth) },
       { id: "cmd:attachments", group: "Comandos", label: "Biblioteca de anexos", icon: <Paperclip size={14} aria-hidden="true" />, handler: onOpenAttachments, run: close(onOpenAttachments) },
-      { id: "cmd:diagram", group: "Comandos", label: "Novo diagrama", icon: <Workflow size={14} aria-hidden="true" />, handler: onNewDiagram, run: close(onNewDiagram) },
+      ...(onNewDiagram ? [{ id: "cmd:diagram", group: "Comandos", label: "Novo diagrama", icon: <Workflow size={14} aria-hidden="true" />, handler: onNewDiagram, run: close(onNewDiagram) }] : []),
       { id: "cmd:library", group: "Comandos", label: "Nova biblioteca", icon: <LibraryBig size={14} aria-hidden="true" />, handler: onNewLibrary, run: close(onNewLibrary) },
       { id: "cmd:theme", group: "Comandos", label: "Alternar tema claro/escuro", icon: <Moon size={14} aria-hidden="true" />, handler: onToggleTheme, run: close(onToggleTheme) },
     ] as Cmd[])

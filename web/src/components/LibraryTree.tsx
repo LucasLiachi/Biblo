@@ -21,7 +21,8 @@ export interface LibraryActions {
   open: (path: string) => void;
   newLibrary: () => void;
   newNote: (folder: string) => void;
-  newDiagram: (folder: string) => void;
+  /** Ausente: o banco só guarda notas Markdown, então o botão some. */
+  newDiagram?: (folder: string) => void;
   newFolder: (folder: string) => void;
   rename: (entry: LibraryEntry) => void;
   move: (source: string, targetFolder: string) => void;
@@ -190,10 +191,12 @@ export function LibraryTree({ entries, activePath, error, actions }: LibraryTree
                 onClick={(e) => { e.stopPropagation(); actions.newNote(node.path); }}>
                 <FilePlus2 size={13} />
               </button>
-              <button type="button" className="btn btn-ghost btn-icon" title="Novo diagrama aqui" aria-label={`Novo diagrama em ${node.name}`}
-                onClick={(e) => { e.stopPropagation(); actions.newDiagram(node.path); }}>
-                <Workflow size={13} />
-              </button>
+              {actions.newDiagram && (
+                <button type="button" className="btn btn-ghost btn-icon" title="Novo diagrama aqui" aria-label={`Novo diagrama em ${node.name}`}
+                  onClick={(e) => { e.stopPropagation(); actions.newDiagram?.(node.path); }}>
+                  <Workflow size={13} />
+                </button>
+              )}
             </span>
           )}
         </div>
@@ -254,9 +257,11 @@ export function LibraryTree({ entries, activePath, error, actions }: LibraryTree
               <button type="button" role="menuitem" onClick={() => { setMenu(null); actions.newNote(menuFolder); }}>
                 <FilePlus2 size={14} /> Nova nota
               </button>
-              <button type="button" role="menuitem" onClick={() => { setMenu(null); actions.newDiagram(menuFolder); }}>
-                <Workflow size={14} /> Novo diagrama
-              </button>
+              {actions.newDiagram && (
+                <button type="button" role="menuitem" onClick={() => { setMenu(null); actions.newDiagram?.(menuFolder); }}>
+                  <Workflow size={14} /> Novo diagrama
+                </button>
+              )}
               <button type="button" role="menuitem" onClick={() => { setMenu(null); actions.newFolder(menuFolder); }}>
                 <FolderPlus size={14} /> Nova pasta
               </button>
