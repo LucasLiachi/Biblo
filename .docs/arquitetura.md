@@ -123,7 +123,7 @@ legado é derivado e descartável: se `schema_version` difere de `INDEX_VERSION`
 | `DB_PASSWORD` | obrigatória; placeholders públicos são recusados |
 | `LLM_BASE_URL` / `LLM_API_KEY` | `http://ailab_litellm:4000/v1` / vazio |
 | `EMBEDDING_PROVIDER` / `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` / `EMBEDDING_DIM` | `ollama` / `http://host.docker.internal:11434` / `nomic-embed-text` / `768` |
-| `MAX_UPLOAD_MB` / `MAX_DOCUMENT_MB` / `MAX_CHUNKS_PER_DOC` | 15 / 5 / 100 |
-| `RAG_MAX_CONTEXT_TOKENS` / `WATCHER_MODE` | 4000 / `auto` |
+| `MAX_DOCUMENT_MB` / `MAX_CHUNKS_PER_DOC` | 5 / 100 |
+| `RAG_MAX_CONTEXT_TOKENS` | 4000 |
 | `BIBLO_ENV` | `dev` (habilita `/api/docs`) |
 | `BIBLO_UID` / `BIBLO_GID` | 1000 / 1000 |

@@ -1,7 +1,7 @@
 # Regras do backend (`api/`)
 
 ## Stack
-Python 3.11, FastAPI, pydantic-settings, asyncpg (sem ORM), watchdog 6 e cliente `openai`. As versões estão fixadas
+Python 3.11, FastAPI, pydantic-settings, asyncpg (sem ORM) e cliente `openai`. As versões estão fixadas
 em `api/requirements.txt` e `api/requirements-dev.txt`.
 
 ## Convenções
