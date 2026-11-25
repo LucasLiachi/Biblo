@@ -248,26 +248,15 @@ export function createPathApi(v1: ApiV1, base = "/api/v1") {
     },
 
     /**
-     * Só apaga árvore de pastas vazias. Recarrega a árvore antes; se houver nota (mesmo arquivada) dentro,
-     * recusa sem mexer em nada.
+     * Apaga a pasta. Com `recursive`, a árvore de pastas vazias sai numa transação só no servidor: se houver nota
+     * (mesmo arquivada), anexo ou entrega em qualquer subpasta, vem 409 e nada muda (D4).
      */
-    async deleteFolder(path: string, _recursive: boolean): Promise<void> {
+    async deleteFolder(path: string, recursive: boolean): Promise<void> {
       await run(async () => {
         await tree();
         const id = await folderId(path);
         if (!id) throw notFound(path);
-        const inside = (p: string) => p.startsWith(`${path}/`);
-        const notes = [...noteIds.keys()].filter(inside).length;
-        if (notes > 0)
-          throw new ApiError(409, `A pasta tem ${notes} nota${notes > 1 ? "s" : ""} (mesmo arquivadas). Mova ou apague o conteúdo antes; nada foi alterado.`);
-        const subs = [...folderIds].filter(([p]) => inside(p)).sort((a, b) => b[0].length - a[0].length);
-        for (const fid of [id, ...subs.map(([, x]) => x)]) {
-          const archived = await v1.notes.list({ folder_id: fid, status: "arquivada", limit: 1 });
-          if (archived.total > 0 || archived.items.length > 0)
-            throw new ApiError(409, "A pasta tem notas arquivadas. Mova ou apague o conteúdo antes; nada foi alterado.");
-        }
-        for (const [, fid] of subs) await v1.folders.delete(fid);
-        await v1.folders.delete(id);
+        await v1.folders.delete(id, { recursive });
       });
     },
 

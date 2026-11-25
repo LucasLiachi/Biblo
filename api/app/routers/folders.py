@@ -47,7 +47,8 @@ async def update_folder(folder_id: UUID, payload: FolderUpdateIn, pool: asyncpg.
 
 
 @router.delete("/folders/{folder_id}", status_code=204, dependencies=WRITE)
-async def delete_folder(folder_id: UUID, pool: asyncpg.Pool = Depends(get_pool)) -> Response:
+async def delete_folder(folder_id: UUID, recursive: bool = False, pool: asyncpg.Pool = Depends(get_pool)) -> Response:
+    """`recursive=true` apaga a árvore de pastas vazias de uma vez; com nota, anexo ou entrega dentro, 409 e nada muda."""
     async with transaction(pool) as conn:
-        await folders.delete_folder(conn, str(folder_id))
+        await folders.delete_folder(conn, str(folder_id), recursive)
     return Response(status_code=204)

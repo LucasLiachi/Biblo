@@ -525,6 +525,19 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     }
     if (is("DELETE", "folders", null)) {
       const f = folder(p[1]);
+      if (params.get("recursive") === "true") {
+        const tree = db.folders.filter((x) => x.library_id === f.library_id && (x.id === f.id || x.path.startsWith(`${f.path}/`)));
+        const ids = new Set(tree.map((x) => x.id));
+        const notes = db.notes.filter((n) => n.folder_id && ids.has(n.folder_id)).length;
+        const atts = db.attachments.filter((a) => a.folder_id && ids.has(a.folder_id)).length;
+        const held = [
+          notes && `${notes} ${notes === 1 ? "nota (mesmo arquivada)" : "notas (mesmo arquivadas)"}`,
+          atts && `${atts} ${atts === 1 ? "anexo" : "anexos"}`,
+        ].filter(Boolean);
+        if (held.length) fail(409, `A pasta tem ${held.join(", ")}. Mova ou apague o conteúdo antes; nada foi alterado.`);
+        db.folders = db.folders.filter((x) => !ids.has(x.id));
+        return json(null, 204);
+      }
       if (db.folders.some((x) => x.parent_id === f.id) || db.notes.some((n) => n.folder_id === f.id))
         fail(409, "A pasta não está vazia.");
       db.folders = db.folders.filter((x) => x.id !== f.id);

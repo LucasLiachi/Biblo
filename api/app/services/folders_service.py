@@ -186,18 +186,53 @@ async def update_folder(conn: asyncpg.Connection, folder_id: str, data: dict[str
     return _folder_out(await _fetch_folder(conn, folder_id))
 
 
-async def delete_folder(conn: asyncpg.Connection, folder_id: str) -> None:
-    """Só pasta vazia: sem subpastas, notas (mesmo arquivadas) nem anexos."""
+async def delete_folder(conn: asyncpg.Connection, folder_id: str, recursive: bool = False) -> None:
+    """Só pasta vazia: sem subpastas, notas (mesmo arquivadas), anexos nem entregas.
+
+    Com `recursive`, apaga também as subpastas, desde que nenhuma pasta da árvore guarde nota, anexo ou entrega. A
+    checagem e a exclusão são uma transação só: ou a árvore inteira sai, ou nada muda (D4).
+    """
     current = await _fetch_folder(conn, folder_id)
     await _lock_structure(conn, current["library_id"])
-    await _fetch_folder(conn, folder_id, for_update=True)
-    busy = await conn.fetchval(
-        "SELECT EXISTS (SELECT 1 FROM biblo.folders WHERE parent_id = $1::uuid)"
-        " OR EXISTS (SELECT 1 FROM biblo.notes WHERE folder_id = $1::uuid)"
-        " OR EXISTS (SELECT 1 FROM biblo.attachments WHERE folder_id = $1::uuid)"
-        " OR EXISTS (SELECT 1 FROM biblo.deliveries WHERE folder_id = $1::uuid)",
+    current = await _fetch_folder(conn, folder_id, for_update=True)
+    if not recursive:
+        busy = await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM biblo.folders WHERE parent_id = $1::uuid)"
+            " OR EXISTS (SELECT 1 FROM biblo.notes WHERE folder_id = $1::uuid)"
+            " OR EXISTS (SELECT 1 FROM biblo.attachments WHERE folder_id = $1::uuid)"
+            " OR EXISTS (SELECT 1 FROM biblo.deliveries WHERE folder_id = $1::uuid)",
+            folder_id,
+        )
+        if busy:
+            conflict("A pasta não está vazia.")
+        await conn.execute("DELETE FROM biblo.folders WHERE id = $1::uuid", folder_id)
+        return
+    tree = await conn.fetch(
+        "SELECT id::text AS id FROM biblo.folders WHERE library_id = $1::uuid"
+        " AND (id = $2::uuid OR left(path, length($3) + 1) = $3 || '/')"
+        " ORDER BY length(path) DESC FOR UPDATE",
+        current["library_id"],
         folder_id,
+        current["path"],
     )
-    if busy:
-        conflict("A pasta não está vazia.")
-    await conn.execute("DELETE FROM biblo.folders WHERE id = $1::uuid", folder_id)
+    ids = [r["id"] for r in tree]
+    counts = await conn.fetchrow(
+        "SELECT (SELECT count(*) FROM biblo.notes WHERE folder_id = ANY($1::uuid[])) AS notes,"
+        " (SELECT count(*) FROM biblo.attachments WHERE folder_id = ANY($1::uuid[])) AS attachments,"
+        " (SELECT count(*) FROM biblo.deliveries WHERE folder_id = ANY($1::uuid[])) AS deliveries",
+        ids,
+    )
+    assert counts is not None
+    held = [
+        f"{n} {one if n == 1 else many}"
+        for n, one, many in (
+            (counts["notes"], "nota (mesmo arquivada)", "notas (mesmo arquivadas)"),
+            (counts["attachments"], "anexo", "anexos"),
+            (counts["deliveries"], "entrega", "entregas"),
+        )
+        if n
+    ]
+    if held:
+        conflict(f"A pasta tem {', '.join(held)}. Mova ou apague o conteúdo antes; nada foi alterado.")
+    for fid in ids:  # da mais funda para a raiz: a FK do pai é RESTRICT
+        await conn.execute("DELETE FROM biblo.folders WHERE id = $1::uuid", fid)
