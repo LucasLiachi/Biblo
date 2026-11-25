@@ -3,10 +3,7 @@
 import asyncio
 import io
 import json
-import shutil
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import app.mcp  # noqa: F401
@@ -21,14 +18,6 @@ from app.routers.mcp_routes import (
 class TestMcpTransports(unittest.TestCase):
     """Valida os transportes Stdio e SSE HTTP."""
 
-    def setUp(self) -> None:
-        self.temp_dir = tempfile.mkdtemp(prefix="biblo_test_transports_")
-        self.root = Path(self.temp_dir)
-        (self.root / "Principal").mkdir(parents=True)
-
-    def tearDown(self) -> None:
-        shutil.rmtree(self.temp_dir, ignore_errors=True)
-
     def test_stdio_server_loop(self) -> None:
         """Simula execução completa de mensagens JSON-RPC em stdin/stdout."""
         input_data = (
@@ -40,7 +29,7 @@ class TestMcpTransports(unittest.TestCase):
         fake_stdout = io.StringIO()
 
         with patch("sys.stdin", fake_stdin), patch("sys.stdout", fake_stdout):
-            asyncio.run(run_stdio_server(libraries_root=self.root))
+            asyncio.run(run_stdio_server())
 
         output_lines = [line.strip() for line in fake_stdout.getvalue().splitlines() if line.strip()]
         self.assertEqual(len(output_lines), 2)  # initialize e ping geram resposta; notificação não

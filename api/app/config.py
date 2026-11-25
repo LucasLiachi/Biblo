@@ -38,13 +38,11 @@ class Settings(BaseSettings):
     EMBEDDING_MODEL: str = "nomic-embed-text"
     EMBEDDING_DIM: int = 768
 
-    MAX_UPLOAD_MB: int = 15
     MAX_DOCUMENT_MB: int = 5
     MAX_CHUNKS_PER_DOC: int = 100
     RAG_MAX_CONTEXT_TOKENS: int = 4000
     RAG_TOP_K: int = 8
     CHAT_RATE_LIMIT_PER_MINUTE: int = 10
-    WATCHER_MODE: str = "auto"  # auto | inotify | polling
 
     # Origens e hosts aceitos (anti-CSRF e anti-DNS-rebinding).
     ALLOWED_HOSTS: list[str] = ["localhost", "127.0.0.1", "biblo_api"]

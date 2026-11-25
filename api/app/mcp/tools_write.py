@@ -6,7 +6,6 @@ as três ferramentas continuam listadas, mas respondem com a orientação abaixo
 (`POST /api/v1/deliveries`) e o humano edita pela API de notas. Religar = voltar a chamar `notes_service` aqui.
 """
 
-from pathlib import Path
 from typing import Any
 
 # Importa app.mcp primeiro para garantir inicialização de shims
@@ -36,7 +35,7 @@ async def tool_create_atomic_note(*_: Any, **__: Any) -> dict[str, Any]:
     return await _disabled()
 
 
-def register_write_tools(dispatcher: Any, libraries_root: Path | None = None) -> None:
+def register_write_tools(dispatcher: Any) -> None:
     """Registra as ferramentas de escrita, todas desligadas (a resposta é `isError` com a orientação)."""
     for name, summary in (
         ("biblo_write_note", "Criar ou atualizar uma nota."),

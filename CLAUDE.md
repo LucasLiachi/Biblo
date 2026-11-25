@@ -7,7 +7,7 @@ O Biblo é governado pelo SSOT do AILab (`../.ai/`). O `CLAUDE.md` da raiz do AI
 - **Repositório Git próprio**: commits vão para `Biblo/`. Specs em `../.ai/specs/` (módulo `BIBLO`); tasks em `../.ai/tasks/open/`.
 - **Branch de task**: `agent/claude-code/<id>` no checkout principal; worktree só com tasks paralelas, em `../.worktrees/Biblo/<id>`
   (`../.ai/process/COORDINATION.md` § 2).
-- **Stack**: React 19 + Vite + CodeMirror 6 + Excalidraw (`web/`); FastAPI + asyncpg + watchdog (`api/`);
+- **Stack**: React 19 + Vite + CodeMirror 6 + Excalidraw (`web/`); FastAPI + asyncpg (`api/`);
   PostgreSQL 17 + pgvector na rede interna `biblo_net`. Web em `127.0.0.1:6110`, API em `127.0.0.1:6111`.
 - **Documentação**: `.docs/arquitetura.md` (serviços, API, índice, frontend, configuração), `.docs/backend.md` (regras
   do backend), `.docs/design-system/` (tokens, componentes, marca, proteção).

@@ -57,7 +57,7 @@ flowchart LR
 | Camada | Tecnologia |
 | :--- | :--- |
 | Frontend | React 19, Vite 8, TypeScript, CodeMirror 6, `@excalidraw/excalidraw` 0.18, markdown-it + DOMPurify, Mermaid 11 (sob demanda) |
-| Backend | FastAPI, asyncpg, watchdog, cliente OpenAI-compatível |
+| Backend | FastAPI, asyncpg, cliente OpenAI-compatível |
 | Dados | PostgreSQL 17 + pgvector (HNSW) + FTS `portuguese_unaccent` |
 | IA | Chat: LiteLLM do AILab (`ailab_litellm:4000/v1`) ou Ollama `/v1`. Embeddings: Ollama `nomic-embed-text` (768 dim) ou `/v1/embeddings` |
 | Design | Tokens e componentes em [`.docs/design-system/`](.docs/design-system/), protegidos por `npm run ds:check` |

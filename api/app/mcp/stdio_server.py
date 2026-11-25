@@ -4,7 +4,6 @@ import asyncio
 import json
 import logging
 import sys
-from pathlib import Path
 
 # Garante inicialização de shims
 import app.mcp  # noqa: F401
@@ -22,15 +21,15 @@ logging.basicConfig(
 log = logging.getLogger("biblo.mcp.stdio")
 
 
-def create_configured_dispatcher(libraries_root: Path | None = None) -> McpDispatcher:
+def create_configured_dispatcher() -> McpDispatcher:
     """Cria e configura o McpDispatcher com todas as tools e resources do Biblo."""
     dispatcher = McpDispatcher()
 
     # Registra ferramentas de leitura e busca
-    register_read_tools(dispatcher, libraries_root=libraries_root)
+    register_read_tools(dispatcher)
 
     # Registra as ferramentas de escrita (desligadas, com mensagem clara)
-    register_write_tools(dispatcher, libraries_root=libraries_root)
+    register_write_tools(dispatcher)
 
     # Registra recurso de leitura biblo://notes/{note_id}
     dispatcher.register_resource(
@@ -38,15 +37,15 @@ def create_configured_dispatcher(libraries_root: Path | None = None) -> McpDispa
         name="Nota Biblo",
         description="Leitura do corpo (Markdown) de uma nota do banco, pelo id.",
         mime_type="text/markdown",
-        handler=lambda uri: read_resource_handler(uri, libraries_root=libraries_root),
+        handler=read_resource_handler,
     )
 
     return dispatcher
 
 
-async def run_stdio_server(libraries_root: Path | None = None) -> None:
+async def run_stdio_server() -> None:
     """Executa o loop principal lendo de sys.stdin e respondendo em sys.stdout."""
-    dispatcher = create_configured_dispatcher(libraries_root=libraries_root)
+    dispatcher = create_configured_dispatcher()
     log.info("Servidor Biblo MCP Stdio iniciado. Aguardando mensagens JSON-RPC...")
 
     loop = asyncio.get_running_loop()

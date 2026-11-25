@@ -4,7 +4,6 @@ As notas moram em `biblo.notes`; a identificação é pelo `id` da nota (devolvi
 da revisão atual entre aspas, o mesmo da API v1 (`If-Match`).
 """
 
-from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -68,7 +67,7 @@ def note_view(note: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def tool_list_libraries(libraries_root: Path | None = None) -> list[dict[str, Any]]:
+async def tool_list_libraries() -> list[dict[str, Any]]:
     """Lista as bibliotecas do banco."""
     pool = await get_pool()
     rows = await pool.fetch("SELECT id::text AS id, slug, name, description FROM biblo.libraries ORDER BY slug")
@@ -82,7 +81,6 @@ async def tool_list_notes(
     q: str | None = None,
     limit: int = 50,
     offset: int = 0,
-    libraries_root: Path | None = None,
 ) -> dict[str, Any]:
     """Lista notas ativas, com filtros opcionais (`library` é o slug ou o id; `q` filtra por título/slug)."""
     pool = await get_pool()
@@ -104,7 +102,7 @@ async def tool_list_notes(
     return {"items": [{k: item[k] for k in LIST_KEYS} for item in page["items"]], "total": page["total"]}
 
 
-async def tool_read_note(note_id: str, libraries_root: Path | None = None) -> dict[str, Any]:
+async def tool_read_note(note_id: str) -> dict[str, Any]:
     """Lê o conteúdo integral, os metadados e o ETag (revisão) de uma nota."""
     return note_view(await load_note(note_id))
 
@@ -113,7 +111,6 @@ async def tool_search(
     query: str,
     library: str | None = None,
     limit: int = 10,
-    libraries_root: Path | None = None,
     area: str | None = None,
 ) -> dict[str, Any]:
     """Busca textual (sem acento) nas notas ativas, com trecho."""
@@ -125,7 +122,7 @@ async def tool_search(
     return {"mode": "text", "results": items}
 
 
-async def tool_get_context(note_id: str, libraries_root: Path | None = None) -> dict[str, Any]:
+async def tool_get_context(note_id: str) -> dict[str, Any]:
     """Contexto relacional de uma nota: conteúdo, backlinks, links de saída e grafo local (1 salto)."""
     note = await load_note(note_id)
     pool = await get_pool()
@@ -163,8 +160,8 @@ async def tool_get_context(note_id: str, libraries_root: Path | None = None) -> 
     }
 
 
-def register_read_tools(dispatcher: Any, libraries_root: Path | None = None) -> None:
-    """Registra as ferramentas de leitura no dispatcher MCP (`libraries_root` ficou só por compatibilidade)."""
+def register_read_tools(dispatcher: Any) -> None:
+    """Registra as ferramentas de leitura no dispatcher MCP."""
     dispatcher.register_tool(
         name="biblo_list_libraries",
         description="Lista as bibliotecas de conhecimento do Biblo.",
