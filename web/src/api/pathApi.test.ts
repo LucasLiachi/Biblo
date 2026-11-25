@@ -66,6 +66,42 @@ describe("camada caminho -> id sobre a v1", () => {
     expect((await api.tree()).map((e) => e.path)).not.toContain("rascunhos/vazia");
   });
 
+  it("árvore mostra o nome da biblioteca; renomear muda só o nome (slug e caminhos ficam)", async () => {
+    const tree = await api.tree();
+    expect(tree.find((e) => e.type === "library" && e.path === "rascunhos")!.name).toBe("Rascunhos");
+    await api.renameLibrary("rascunhos", "Leituras 2026");
+    const after = await api.tree();
+    const lib = after.find((e) => e.type === "library" && e.path === "rascunhos")!;
+    expect(lib.name).toBe("Leituras 2026");
+    expect(calls()).toContain(`PATCH /libraries/${FIXTURE_IDS.rascunhos}`);
+  });
+
+  it("mover nota para outra biblioteca: prévia sem gravar e move com library_id, mesmo id (item 8)", async () => {
+    await api.tree();
+    const f = await api.createFile("rascunhos/vai.md", "# Vai\n");
+    const id = mock.db.notes.find((n) => n.slug === "vai")!.id;
+    const revs = mock.db.notes.find((n) => n.id === id)!.current_revision;
+    const impact = await api.previewMove(f.path, "second-brain/vai.md");
+    expect(impact).not.toBeNull();
+    expect(mock.db.notes.find((n) => n.id === id)!.library_id).toBe(FIXTURE_IDS.rascunhos);
+    expect(mock.db.notes.find((n) => n.id === id)!.current_revision).toBe(revs);
+    expect(await api.previewMove(f.path, "rascunhos/sub-nao-importa/vai.md")).toBeNull(); // mesma biblioteca
+    mock.db.libraries.find((l) => l.id === FIXTURE_IDS.secondBrain)!.validate_contract = false;
+    expect(await api.move(f.path, "second-brain/vai.md")).toBe("second-brain/vai.md");
+    const moved = mock.db.notes.find((n) => n.id === id)!;
+    expect(moved.library_id).toBe(FIXTURE_IDS.secondBrain);
+    expect((await api.tree()).map((e) => e.path)).toContain("second-brain/vai.md");
+  });
+
+  it("mover pasta entre bibliotecas é recusado sem mexer em nada", async () => {
+    await api.tree();
+    await api.createFolder("rascunhos/caixa");
+    const err = await api.move("rascunhos/caixa", "second-brain/caixa").catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.message).toMatch(/entre bibliotecas/);
+    expect(mock.db.folders.some((x) => x.name === "caixa" && x.library_id === FIXTURE_IDS.rascunhos)).toBe(true);
+  });
+
   it("biblioteca nova pela v1", async () => {
     expect(await api.createLibrary("nova")).toBe("nova");
     expect((await api.libraries()).includes("nova")).toBe(true);

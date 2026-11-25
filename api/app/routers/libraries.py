@@ -10,12 +10,20 @@ import asyncpg
 from fastapi import APIRouter, Depends
 
 from app.services import folders_service as folders
+from app.services import library_move
 from app.services.notes_deps import get_pool, require_human_session, require_read, transaction
 from app.services.notes_shared import StrictBody
 
 router = APIRouter(prefix="/api/v1", tags=["Bibliotecas"])
 READ = [Depends(require_read)]
 WRITE = [Depends(require_human_session)]
+
+
+class LibraryPatchIn(StrictBody):
+    """Só nome e descrição: o slug não muda (spec FEAT_BIBLO_MOVER_ENTRE_BIBLIOTECAS [H2])."""
+
+    name: str | None = None
+    description: str | None = None
 
 
 class LibraryCreateIn(StrictBody):
@@ -47,3 +55,9 @@ async def get_library(library_id: UUID, pool: asyncpg.Pool = Depends(get_pool)) 
 async def library_tree(library_id: UUID, pool: asyncpg.Pool = Depends(get_pool)) -> dict[str, Any]:
     async with pool.acquire() as conn:
         return await folders.library_tree(conn, str(library_id))
+
+
+@router.patch("/libraries/{library_id}", dependencies=WRITE)
+async def update_library(library_id: UUID, payload: LibraryPatchIn, pool: asyncpg.Pool = Depends(get_pool)) -> dict[str, Any]:
+    async with transaction(pool) as conn:
+        return await library_move.update_library(conn, str(library_id), payload.model_dump(exclude_unset=True))

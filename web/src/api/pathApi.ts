@@ -7,7 +7,7 @@ import type { LibraryEntry, LinksInfo, LocalGraphData } from "../types";
 import { baseName, joinPath, parentOf, stripExtension } from "../lib/paths";
 import { parseNoteText, serializeNote } from "../lib/noteText";
 import { ApiError, ConflictError } from "./errorsLegacy";
-import { ApiV1Error, type Frontmatter, ConflictError as ConflictErrorV1, type ApiV1, type Library, type LibraryTree, type Note, type TreeFolder } from "./v1";
+import { ApiV1Error, type Frontmatter, ConflictError as ConflictErrorV1, type ApiV1, type Library, type LibraryTree, type MoveImpact, type Note, type TreeFolder } from "./v1";
 
 const sortKeys = (v: unknown): unknown =>
   Array.isArray(v)
@@ -50,7 +50,8 @@ export function createPathApi(v1: ApiV1, base = "/api/v1") {
   }
 
   function indexTree(lib: Library, tree: LibraryTree, out: LibraryEntry[]): void {
-    out.push({ path: lib.slug, name: lib.slug, type: "library" });
+    // A árvore mostra o nome (renomeável); o caminho segue pelo slug, que não muda.
+    out.push({ path: lib.slug, name: lib.name || lib.slug, type: "library" });
     const walk = (folders: TreeFolder[]) => {
       for (const f of folders) {
         const path = `${lib.slug}/${f.path}`;
@@ -217,17 +218,27 @@ export function createPathApi(v1: ApiV1, base = "/api/v1") {
     async move(source: string, destination: string): Promise<string> {
       return run(async () => {
         if (!source.includes("/")) throw new ApiError(400, "Renomear ou mover a biblioteca não é suportado.");
+        const fromLib = source.split("/")[0];
+        const toLib = destination.split("/")[0];
         if (source.toLowerCase().endsWith(".md")) {
           const id = await noteId(source);
           let note = await v1.notes.get(id);
           const newSlug = stripExtension(baseName(destination));
           if (newSlug !== note.slug) note = (await v1.notes.rename(id, { slug: newSlug }, note.current_revision)).note;
-          if (parentOf(destination) !== parentOf(source)) {
+          if (toLib !== fromLib) {
+            const target = await libraryOfPath(toLib);
+            note = await v1.notes.move(
+              id,
+              { folder_id: await folderId(parentOf(destination)), library_id: target.id },
+              note.current_revision,
+            );
+          } else if (parentOf(destination) !== parentOf(source)) {
             note = await v1.notes.move(id, { folder_id: await folderId(parentOf(destination)) }, note.current_revision);
           }
           await tree();
           return destination;
         }
+        if (toLib !== fromLib) throw new ApiError(400, "Mover pasta entre bibliotecas não é suportado: mova as notas.");
         const id = await folderId(source);
         if (!id) throw notFound(source);
         const patch: { name?: string; parent_id?: string | null } = {};
@@ -236,6 +247,35 @@ export function createPathApi(v1: ApiV1, base = "/api/v1") {
         if (Object.keys(patch).length) await v1.folders.update(id, patch);
         await tree();
         return destination;
+      });
+    },
+
+    /**
+     * Impacto de mover a nota `source` para `destination` quando muda de biblioteca; `null` se fica na mesma (ou não é
+     * nota). Não grava nada.
+     */
+    async previewMove(source: string, destination: string): Promise<MoveImpact | null> {
+      return run(async () => {
+        const toLib = destination.split("/")[0];
+        if (!source.toLowerCase().endsWith(".md") || toLib === source.split("/")[0]) return null;
+        const id = await noteId(source);
+        const note = await v1.notes.get(id);
+        const target = await libraryOfPath(toLib);
+        const res = await v1.notes.movePreview(
+          id,
+          { folder_id: await folderId(parentOf(destination)), library_id: target.id },
+          note.current_revision,
+        );
+        return res.impact;
+      });
+    },
+
+    /** Renomeia a biblioteca (só o nome exibido; o slug e os caminhos ficam). */
+    async renameLibrary(slug: string, name: string): Promise<void> {
+      await run(async () => {
+        const lib = await libraryOfPath(slug);
+        await v1.libraries.update(lib.id, { name });
+        await tree();
       });
     },
 

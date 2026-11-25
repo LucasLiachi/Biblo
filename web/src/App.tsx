@@ -20,6 +20,7 @@ import { Login } from "./components/Login";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { clearPendingConflicts, type UseSaveResult } from "./hooks/useSave";
 import { createReloadGate } from "./lib/reloadGate";
+import { describeMoveImpact, moveBlocked } from "./lib/moveImpact";
 import { pathOfNote } from "./lib/notePaths";
 import { useSession } from "./hooks/useSession";
 import {
@@ -529,7 +530,19 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
         },
       }),
     rename: (entry) =>
-      setPrompt({
+      entry.type === "library"
+        ? setPrompt({
+            title: "Renomear biblioteca",
+            label: "Nome exibido (o endereço da biblioteca não muda)",
+            initial: entry.name,
+            confirmLabel: "Renomear",
+            validate: (name) => (name.trim() ? null : "Informe um nome."),
+            onSubmit: async (name) => {
+              if (name.trim() !== entry.name) await api.renameLibrary(entry.path, name.trim());
+              await refreshTree();
+            },
+          })
+        : setPrompt({
         title: entry.type === "directory" ? "Renomear pasta" : "Renomear arquivo",
         label: "Novo nome",
         initial: entry.name,
@@ -542,7 +555,26 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
         },
       }),
     move: (source, folder) => {
-      relocate(source, joinPath(folder, baseName(source))).catch((err) => setTreeError(errorMessage(err)));
+      const destination = joinPath(folder, baseName(source));
+      void (async () => {
+        // Outra biblioteca: mostra o impacto (links, anexos, CONTRATO) e só move depois da confirmação.
+        const impact = await api.previewMove(source, destination);
+        if (!impact) return relocate(source, destination);
+        const slug = destination.split("/")[0];
+        const libraryName = entries.find((e) => e.type === "library" && e.path === slug)?.name ?? slug;
+        const message = describeMoveImpact(impact, libraryName);
+        if (moveBlocked(impact)) {
+          setConfirm({ title: "Não dá para mover", message, confirmLabel: "Entendi", onConfirm: () => undefined });
+          return;
+        }
+        setConfirm({
+          title: "Mover para outra biblioteca",
+          message,
+          confirmLabel: "Mover",
+          danger: impact.backlinks_lost.length > 0,
+          onConfirm: () => relocate(source, destination),
+        });
+      })().catch((err) => setTreeError(errorMessage(err)));
     },
     remove: (entry) =>
       setConfirm({
