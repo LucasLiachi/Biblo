@@ -46,6 +46,22 @@ Barreiras (`api/app/middlewares/security.py`, `main.py`):
 - `Origin` fora da lista ou `Sec-Fetch-Site: cross-site` → 403.
 - CSP, `nosniff`, `X-Frame-Options: DENY` e `Referrer-Policy: no-referrer` em toda resposta.
 
+## MCP (`api/app/mcp/`, `routers/mcp_routes.py`)
+
+Só leitura; as ferramentas de escrita (`biblo_write_note`, `biblo_append_note`, `biblo_create_atomic_note`) respondem
+desligadas. Transportes: stdio (`python -m app.mcp`, dentro do container) e HTTP SSE (`GET /api/mcp/sse` +
+`POST /api/mcp/messages`). O HTTP exige a mesma credencial de leitura da API v1 (sessão, `X-Biblo-Token` ou token de
+serviço com `ler`), e a sessão SSE só aceita comandos de quem a abriu.
+
+| Ferramenta | Para quê |
+| :--- | :--- |
+| `biblo_catalog` | Bibliotecas, contagens e árvore com títulos (até 500; acima, só contagens) |
+| `biblo_list_libraries` · `biblo_list_notes` · `biblo_search` | Listar e buscar (busca textual) |
+| `biblo_read_note` · `biblo_read_note_by_name` | Ler pelo id, ou pelo título, slug ou `[[wikilink]]` |
+| `biblo_get_context` · `biblo_related` | Links, backlinks, grafo local e notas parecidas |
+| `biblo_validate_markdown` · `biblo_validate_links` | Conferir rascunho ou nota (links, imagens, frontmatter, CONTRATO) e links quebrados por página |
+| `biblo_note_history` · `biblo_read_revision` | Revisões e diff entre elas |
+
 ## Índice (`api/app/db/migrations/`, `db/__init__.py`)
 
 | Tabela | Conteúdo |

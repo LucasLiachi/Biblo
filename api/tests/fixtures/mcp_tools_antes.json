@@ -1,0 +1,130 @@
+{
+  "biblo_append_note": {
+    "description": "[DESLIGADA] Adicionar conteúdo ao fim de uma nota ou de uma seção. Escrita via MCP desligada: o conhecimento mora no banco. Publique pelo fluxo de entrega (POST /api/v1/deliveries, com token de serviço) ou edite pela API de notas (PATCH /api/v1/notes/{id} com If-Match).",
+    "inputSchema": {
+      "additionalProperties": true,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "biblo_append_note"
+  },
+  "biblo_create_atomic_note": {
+    "description": "[DESLIGADA] Criar uma nota atômica. Escrita via MCP desligada: o conhecimento mora no banco. Publique pelo fluxo de entrega (POST /api/v1/deliveries, com token de serviço) ou edite pela API de notas (PATCH /api/v1/notes/{id} com If-Match).",
+    "inputSchema": {
+      "additionalProperties": true,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "biblo_create_atomic_note"
+  },
+  "biblo_get_context": {
+    "description": "Contexto relacional de uma nota: conteúdo, backlinks, links de saída e grafo local.",
+    "inputSchema": {
+      "properties": {
+        "note_id": {
+          "description": "Id da nota.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "note_id"
+      ],
+      "type": "object"
+    },
+    "name": "biblo_get_context"
+  },
+  "biblo_list_libraries": {
+    "description": "Lista as bibliotecas de conhecimento do Biblo.",
+    "inputSchema": {
+      "properties": {},
+      "type": "object"
+    },
+    "name": "biblo_list_libraries"
+  },
+  "biblo_list_notes": {
+    "description": "Lista notas ativas do Biblo (id, título, área, subárea, tags). Use o id nas outras ferramentas.",
+    "inputSchema": {
+      "properties": {
+        "area": {
+          "description": "Código da área (ex: TEC).",
+          "type": "string"
+        },
+        "library": {
+          "description": "Slug ou id da biblioteca.",
+          "type": "string"
+        },
+        "limit": {
+          "description": "Máximo de notas (padrão 50).",
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Deslocamento da página.",
+          "type": "integer"
+        },
+        "q": {
+          "description": "Filtro por título ou slug.",
+          "type": "string"
+        },
+        "subarea": {
+          "description": "Código da subárea (ex: IA).",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "biblo_list_notes"
+  },
+  "biblo_read_note": {
+    "description": "Lê o conteúdo completo, os metadados e o ETag (revisão atual) de uma nota pelo id.",
+    "inputSchema": {
+      "properties": {
+        "note_id": {
+          "description": "Id da nota.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "note_id"
+      ],
+      "type": "object"
+    },
+    "name": "biblo_read_note"
+  },
+  "biblo_search": {
+    "description": "Busca textual (sem distinção de acento) nas notas ativas do Biblo, com trecho.",
+    "inputSchema": {
+      "properties": {
+        "area": {
+          "description": "Código da área, opcional.",
+          "type": "string"
+        },
+        "library": {
+          "description": "Slug ou id da biblioteca, opcional.",
+          "type": "string"
+        },
+        "limit": {
+          "description": "Número máximo de resultados (padrão: 10).",
+          "type": "integer"
+        },
+        "query": {
+          "description": "Texto a pesquisar.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    },
+    "name": "biblo_search"
+  },
+  "biblo_write_note": {
+    "description": "[DESLIGADA] Criar ou atualizar uma nota. Escrita via MCP desligada: o conhecimento mora no banco. Publique pelo fluxo de entrega (POST /api/v1/deliveries, com token de serviço) ou edite pela API de notas (PATCH /api/v1/notes/{id} com If-Match).",
+    "inputSchema": {
+      "additionalProperties": true,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "biblo_write_note"
+  }
+}

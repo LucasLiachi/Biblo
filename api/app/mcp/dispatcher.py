@@ -3,6 +3,7 @@
 import inspect
 import json
 import logging
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -158,13 +159,21 @@ class McpDispatcher:
                 raise McpError(INVALID_PARAMS, f"Ferramenta desconhecida: '{tool_name}'")
 
             handler = self.tool_handlers[tool_name]
+            started = time.monotonic()
             try:
                 output = handler(**tool_args)
                 if inspect.isawaitable(output):
                     output = await output
+                log.info("ferramenta=%s resultado=ok duracao_ms=%d", tool_name, (time.monotonic() - started) * 1000)
                 return format_tool_result(output, is_error=False)
             except Exception as e:
-                log.warning("Falha ao executar ferramenta %s: %s", tool_name, e)
+                # Só nome, tipo do erro e duração: argumentos e mensagens podem trazer conteúdo das notas.
+                log.warning(
+                    "ferramenta=%s resultado=erro tipo=%s duracao_ms=%d",
+                    tool_name,
+                    type(e).__name__,
+                    (time.monotonic() - started) * 1000,
+                )
                 return format_tool_result(f"Erro ao executar {tool_name}: {e}", is_error=True)
 
         # 3. Resources
