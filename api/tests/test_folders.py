@@ -105,6 +105,38 @@ async def test_delete_folder_only_when_empty(env: Env) -> None:
     assert (await env.client.delete(f"/api/v1/folders/{empty['id']}", headers=TOKEN)).status_code == 404
 
 
+async def test_delete_folder_recursive_removes_empty_tree_at_once(env: Env) -> None:
+    a = await _folder(env, "a")
+    b = await _folder(env, "b", str(a["id"]))
+    await _folder(env, "c", str(b["id"]))
+    irma = await _folder(env, "a-irma")  # prefixo parecido, fora da árvore
+    res = await env.client.delete(f"/api/v1/folders/{a['id']}?recursive=true", headers=TOKEN)
+    assert res.status_code == 204
+    left = await env.pool.fetch("SELECT id::text AS id FROM biblo.folders WHERE library_id = $1::uuid", env.lib)
+    assert [r["id"] for r in left] == [str(irma["id"])]
+
+
+async def test_delete_folder_recursive_with_content_is_409_and_changes_nothing(env: Env) -> None:
+    """D4: anexo numa subpasta funda barra tudo, e nenhuma subpasta vazia some antes."""
+    a = await _folder(env, "a")
+    vazia = await _folder(env, "vazia", str(a["id"]))
+    funda = await _folder(env, "funda", str(a["id"]))
+    up = await env.client.post(
+        "/api/v1/attachments", files={"file": ("x.txt", b"x", "text/plain")}, data={"library_id": env.lib}, headers=TOKEN
+    )
+    await env.pool.execute("UPDATE biblo.attachments SET folder_id = $1::uuid WHERE id = $2::uuid", funda["id"], up.json()["id"])
+    before = await env.pool.fetchval("SELECT count(*) FROM biblo.folders WHERE library_id = $1::uuid", env.lib)
+    res = await env.client.delete(f"/api/v1/folders/{a['id']}?recursive=true", headers=TOKEN)
+    assert res.status_code == 409
+    assert "1 anexo" in res.json()["detail"]["message"] and "nada foi alterado" in res.json()["detail"]["message"]
+    assert await env.pool.fetchval("SELECT count(*) FROM biblo.folders WHERE library_id = $1::uuid", env.lib) == before
+    assert await env.pool.fetchval("SELECT EXISTS (SELECT 1 FROM biblo.folders WHERE id = $1::uuid)", vazia["id"])
+    note = await env.create_note(folder_id=vazia["id"])
+    await env.client.delete(f"/api/v1/notes/{note['id']}", headers=if_match(1))  # arquivada também barra
+    res = await env.client.delete(f"/api/v1/folders/{vazia['id']}?recursive=true", headers=TOKEN)
+    assert res.status_code == 409 and "1 nota (mesmo arquivada)" in res.json()["detail"]["message"]
+
+
 async def test_libraries_list_get_create(env: Env) -> None:
     libs = (await env.client.get("/api/v1/libraries", headers=TOKEN)).json()
     sb = next(lib for lib in libs if lib["slug"] == "second-brain")

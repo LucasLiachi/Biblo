@@ -281,7 +281,9 @@ export function createApiV1(options: ApiV1Options = {}) {
         json<Folder[]>("/folders", { query: { library_id: libraryId }, signal: opts.signal }),
       create: (input: FolderCreate) => post<Folder>("/folders", input),
       update: (id: Id, input: FolderUpdate) => json<Folder>(`/folders/${seg(id)}`, { method: "PATCH", json: input }),
-      delete: (id: Id) => json<void>(`/folders/${seg(id)}`, { method: "DELETE" }),
+      /** `recursive`: apaga a árvore de pastas vazias numa transação; com conteúdo dentro, 409 e nada muda. */
+      delete: (id: Id, opts: { recursive?: boolean } = {}) =>
+        json<void>(`/folders/${seg(id)}`, { method: "DELETE", query: opts.recursive ? { recursive: "true" } : undefined }),
     },
 
     libraries: {

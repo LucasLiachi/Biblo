@@ -155,6 +155,25 @@ describe("camada caminho -> id: correções da rodada 2", () => {
     expect(mock.db.folders.some((x) => x.name === "cheia")).toBe(true);
   });
 
+  it("excluir árvore com anexo numa subpasta: 409 e nenhuma subpasta some antes (D4)", async () => {
+    await api.tree();
+    await api.createFolder("rascunhos/p");
+    await api.createFolder("rascunhos/p/vazia");
+    await api.createFolder("rascunhos/p/funda");
+    const funda = mock.db.folders.find((x) => x.path === "p/funda")!;
+    mock.db.attachments.push({
+      id: "att-funda", library_id: funda.library_id, folder_id: funda.id, name: "x.png", mime: "image/png", size: 1,
+      sha256: "x", origin: "upload", created_at: "2026-11-25T00:00:00Z", used_by: [],
+    });
+    const before = mock.db.folders.length;
+    const err = await api.deleteFolder("rascunhos/p", true).catch((e) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.status).toBe(409);
+    expect(err.message).toMatch(/1 anexo/);
+    expect(mock.db.folders.length).toBe(before);
+    expect(calls().filter((c) => c.startsWith("DELETE /folders"))).toHaveLength(1);
+  });
+
   it("excluir árvore de pastas vazias funciona", async () => {
     await api.tree();
     await api.createFolder("rascunhos/p");
