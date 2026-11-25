@@ -464,6 +464,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     const att: Attachment = {
       id: nextId("att"),
       library_id: libraryId,
+      folder_id: null,
       name: name ?? file.name,
       mime: file.type || "application/octet-stream",
       size: file.size,

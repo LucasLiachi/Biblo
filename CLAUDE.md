@@ -11,7 +11,7 @@ O Biblo é governado pelo SSOT do AILab (`../.ai/`). O `CLAUDE.md` da raiz do AI
   PostgreSQL 17 + pgvector na rede interna `biblo_net`. Web em `127.0.0.1:6110`, API em `127.0.0.1:6111`.
 - **Documentação**: `.docs/arquitetura.md` (serviços, API, índice, frontend, configuração), `.docs/backend.md` (regras
   do backend), `.docs/design-system/` (tokens, componentes, marca, proteção).
-- **Verificação**: `docker compose --profile test run --rm biblo_api_test` (backend) e `cd web && npm run verify`
+- **Verificação**: `docker compose --profile test run --rm --build biblo_api_test` (backend; sem `--build` roda a imagem antiga) e `cd web && npm run verify`
   (design system + typecheck + testes + build).
 - **Design system**: edite só `.docs/design-system/` e rode `npm run ds:sync`. `web/src/styles/tokens.css`,
   `web/src/styles/bundle.css` e `web/public/brand/*` são cópias geradas.

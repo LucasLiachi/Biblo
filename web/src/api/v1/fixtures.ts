@@ -587,9 +587,9 @@ export function createFixtures(): Fixtures {
     [ID.attachmentExcalidraw]: JSON.stringify({ type: "excalidraw", version: 2, elements: [] }),
   };
   const rawAttachments: Array<Omit<Attachment, "used_by" | "size" | "sha256">> = [
-    { id: ID.attachmentPng, library_id: ID.secondBrain, name: "diagrama-transformers.png", mime: "image/png", origin: "importacao", created_at: t(270) },
-    { id: ID.attachmentPdf, library_id: ID.secondBrain, name: "artigo-attention.pdf", mime: "application/pdf", origin: "importacao", created_at: t(220) },
-    { id: ID.attachmentExcalidraw, library_id: ID.secondBrain, name: "arquitetura-rag.excalidraw", mime: "application/json", origin: "humano", created_at: t(350) },
+    { id: ID.attachmentPng, library_id: ID.secondBrain, folder_id: null, name: "diagrama-transformers.png", mime: "image/png", origin: "importacao", created_at: t(270) },
+    { id: ID.attachmentPdf, library_id: ID.secondBrain, folder_id: null, name: "artigo-attention.pdf", mime: "application/pdf", origin: "importacao", created_at: t(220) },
+    { id: ID.attachmentExcalidraw, library_id: ID.secondBrain, folder_id: null, name: "arquitetura-rag.excalidraw", mime: "application/json", origin: "humano", created_at: t(350) },
   ];
   const attachments: Attachment[] = rawAttachments.map((a) => ({
     ...a,

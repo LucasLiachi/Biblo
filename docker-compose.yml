@@ -118,7 +118,7 @@ services:
       biblo_api:
         condition: service_healthy
 
-  # Verificação: docker compose --profile test run --rm biblo_api_test
+  # Verificação: docker compose --profile test run --rm --build biblo_api_test
   biblo_api_test:
     profiles: [test]
     build:
