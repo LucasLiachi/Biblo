@@ -695,11 +695,14 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
     await flushAll();
     const outcome = await activeSaveRef.current?.flush();
     const s = activeSaveRef.current;
-    // Não lê `noteState` (estado React possivelmente velho): usa o resultado do flush e o estado atual do hook.
+    // O resultado do flush manda: `s` é o hook do último render, e `status`/`pending` ainda mostram o rascunho que o
+    // próprio flush acabou de gravar (D5: perguntava "não gravadas" com o PATCH ok). O estado do hook só decide
+    // quando o flush não gravou nada (`ignorado`: conflito aberto, nota não carregada ou nada pendente).
     noteUnsaved.current =
       outcome?.outcome === "conflito" ||
       outcome?.outcome === "erro" ||
-      Boolean(s && (s.conflict || s.status === "conflito" || s.status === "erro" || s.status === "alterado" || s.pending));
+      (outcome?.outcome !== "salvo" &&
+        Boolean(s && (s.conflict || s.status === "conflito" || s.status === "erro" || s.status === "alterado" || s.pending)));
     setLogoutRequested(true);
   };
   useEffect(() => {

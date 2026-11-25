@@ -141,6 +141,16 @@ describe("App: Sair sem perder texto", () => {
     expect((screen.getByLabelText("Editor") as HTMLTextAreaElement).value).toBe("texto novo");
   });
 
+  it("digitou e saiu sem Ctrl+S: grava no Sair e, com o PATCH ok, sai sem perguntar (D5)", async () => {
+    stub(true);
+    render(<App />);
+    await editNote("texto novo");
+    fireEvent.click(screen.getAllByRole("button", { name: "Sair" })[0]);
+    expect(await screen.findByRole("dialog", { name: "Entrar no Biblo" })).toBeTruthy();
+    expect(calls.some(([m, u]) => m === "PATCH" && u.startsWith("/api/v1/notes/"))).toBe(true);
+    expect(screen.queryByRole("dialog", { name: "Sair" })).toBeNull();
+  });
+
   it("tudo gravado: sai sem perguntar", async () => {
     stub(true);
     render(<App />);
