@@ -148,6 +148,19 @@ async def test_same_name_different_content_does_not_collide(env: Env) -> None:
     assert a.status_code == b.status_code == 201 and a.json()["id"] != b.json()["id"]
 
 
+async def test_attachment_exposes_folder_id(env: Env) -> None:
+    """D3: o cliente distingue anexos de mesmo nome pela pasta; upload pela tela fica na raiz (`null`)."""
+    a = await _upload(env, b"um", "foto.txt")
+    assert "folder_id" in a.json() and a.json()["folder_id"] is None
+    folder = await env.pool.fetchval(
+        "INSERT INTO biblo.folders (library_id, name, path) VALUES ($1::uuid, 'recursos', 'recursos') RETURNING id::text",
+        a.json()["library_id"],
+    )
+    await env.pool.execute("UPDATE biblo.attachments SET folder_id = $1::uuid WHERE id = $2::uuid", folder, a.json()["id"])
+    got = await env.client.get(f"/api/v1/attachments/{a.json()['id']}", headers=TOKEN)
+    assert got.json()["folder_id"] == folder
+
+
 async def test_upload_links_note_and_rejects_foreign_library(env: Env) -> None:
     note = await env.create_note()
     res = await _upload(env, _png(), "x.png", note_id=note["id"])

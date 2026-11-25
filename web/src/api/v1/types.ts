@@ -223,6 +223,8 @@ export interface NoteDiff {
 export interface Attachment {
   id: Id;
   library_id: Id;
+  /** Pasta do anexo; `null` = raiz da biblioteca (uploads pela tela). */
+  folder_id: Id | null;
   name: string;
   mime: string;
   size: number;

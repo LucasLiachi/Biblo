@@ -35,7 +35,8 @@ _HTML_MARKERS = (
 _NAME_CLEAN = re.compile(r"[\x00-\x1f\x7f]")
 
 COLUMNS = (
-    "a.id::text AS id, a.library_id::text AS library_id, a.name, a.mime, a.size_bytes AS size, a.sha256, a.origin, a.created_at"
+    "a.id::text AS id, a.library_id::text AS library_id, a.folder_id::text AS folder_id, a.name, a.mime,"
+    " a.size_bytes AS size, a.sha256, a.origin, a.created_at"
 )
 
 

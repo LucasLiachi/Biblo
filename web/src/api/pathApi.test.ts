@@ -78,6 +78,20 @@ describe("camada caminho -> id sobre a v1", () => {
     expect(api.assetUrl(path)).toMatch(/^\/api\/v1\/attachments\/.+\/content$/);
   });
 
+  it("anexo: mesmo nome em pastas diferentes não colide (D3)", async () => {
+    const lib = mock.db.libraries.find((l) => l.slug === "second-brain")!;
+    const [f1, f2] = mock.db.folders.filter((f) => f.library_id === lib.id);
+    const base = { library_id: lib.id, name: "grafico.png", mime: "image/png", size: 1, sha256: "x", origin: "importacao", created_at: "2026-11-25T00:00:00Z", used_by: [] };
+    mock.db.attachments.push({ ...base, id: "att-um", folder_id: f1.id }, { ...base, id: "att-dois", folder_id: f2.id });
+    await api.tree();
+    expect(api.assetUrl(`second-brain/${f1.path}/grafico.png`)).toBe("/api/v1/attachments/att-um/content");
+    expect(api.assetUrl(`second-brain/${f2.path}/grafico.png`)).toBe("/api/v1/attachments/att-dois/content");
+    // Só o nome, repetido: nenhum dos dois é escolhido ao acaso.
+    expect(api.assetUrl("second-brain/grafico.png")).toBe("/api/v1/attachments/desconhecido/content");
+    // Nome único continua achado só pelo nome, como antes.
+    expect(api.assetUrl("second-brain/assets/diagrama-transformers.png")).toBe(`/api/v1/attachments/${FIXTURE_IDS.attachmentPng}/content`);
+  });
+
   it("links e grafo local no formato por caminho", async () => {
     const tree = await api.tree();
     const rag = mock.db.notes.find((n) => n.id === FIXTURE_IDS.rag)!;

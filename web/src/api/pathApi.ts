@@ -32,7 +32,15 @@ export function createPathApi(v1: ApiV1, base = "/api/v1") {
   const folderIds = new Map<string, string>(); // caminho -> id da pasta
   const noteIds = new Map<string, string>(); // caminho -> id da nota
   const notePaths = new Map<string, string>(); // id da nota -> caminho
-  const attachmentIds = new Map<string, string>(); // biblioteca/nome -> id
+  const attachmentIds = new Map<string, string>(); // biblioteca/pasta/nome (caminho exato) -> id
+  const attachmentsByName = new Map<string, string | null>(); // biblioteca/nome -> id; null = nome repetido em pastas
+
+  function rememberAttachment(exactPath: string, lib: string, name: string, id: string): void {
+    attachmentIds.set(exactPath, id);
+    const key = `${lib}/${name}`;
+    const known = attachmentsByName.get(key);
+    attachmentsByName.set(key, known === undefined || known === id ? id : null);
+  }
 
   async function loadLibraries(): Promise<Library[]> {
     const list = await v1.libraries.list();
@@ -69,12 +77,17 @@ export function createPathApi(v1: ApiV1, base = "/api/v1") {
       noteIds.clear();
       notePaths.clear();
       attachmentIds.clear();
+      attachmentsByName.clear();
       const out: LibraryEntry[] = [];
       for (const lib of list) {
         const t = await v1.libraries.tree(lib.id);
         indexTree(lib, t, out);
+        const folderPaths = new Map([...folderIds].map(([path, id]) => [id, path]));
         try {
-          for (const a of await v1.attachments.list({ library_id: lib.id })) attachmentIds.set(`${lib.slug}/${a.name}`, a.id);
+          for (const a of await v1.attachments.list({ library_id: lib.id })) {
+            const dir = (a.folder_id && folderPaths.get(a.folder_id)) || lib.slug;
+            rememberAttachment(`${dir}/${a.name}`, lib.slug, a.name, a.id);
+          }
         } catch {
           /* anexos são opcionais para a árvore */
         }
@@ -263,15 +276,19 @@ export function createPathApi(v1: ApiV1, base = "/api/v1") {
       return run(async () => {
         const lib = await libraryOfPath(folder);
         const att = await v1.attachments.upload(file, { library_id: lib.id, name: file.name });
-        attachmentIds.set(`${lib.slug}/${att.name}`, att.id);
-        return joinPath(folder, att.name);
+        const path = joinPath(folder, att.name);
+        rememberAttachment(path, lib.slug, att.name, att.id);
+        return path;
       });
     },
 
-    /** URL do conteúdo do anexo pelo nome (o cache vem da árvore e dos uploads). */
+    /**
+     * URL do conteúdo do anexo (o cache vem da árvore e dos uploads). Primeiro o caminho exato (pasta + nome); sem ele,
+     * o nome, só se for único na biblioteca: nome repetido em pastas diferentes nunca escolhe um dos anexos ao acaso.
+     */
     assetUrl(path: string): string {
       const lib = path.split("/")[0];
-      const id = attachmentIds.get(`${lib}/${baseName(path)}`);
+      const id = attachmentIds.get(path) ?? attachmentsByName.get(`${lib}/${baseName(path)}`);
       return id ? `${base}/attachments/${encodeURIComponent(id)}/content` : `${base}/attachments/desconhecido/content`;
     },
 
