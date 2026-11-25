@@ -6,8 +6,8 @@ from uuid import UUID
 import asyncpg
 from fastapi import APIRouter, Depends, Header, Query, Response
 
+from app.services import library_move, revisions
 from app.services import notes_service as notes
-from app.services import revisions
 from app.services.notes_deps import get_pool, require_human_session, require_read, transaction
 from app.services.notes_shared import StrictBody, etag
 
@@ -51,6 +51,9 @@ class NotePatchIn(_Body):
 
 class MoveIn(_Body):
     folder_id: UUID | None
+    # Outra biblioteca (spec FEAT_BIBLO_MOVER_ENTRE_BIBLIOTECAS); omitido ou a atual = mover de pasta, como antes.
+    library_id: UUID | None = None
+    dry_run: bool = False
 
 
 class RenameIn(_Body):
@@ -150,6 +153,17 @@ async def move_note(
 ) -> dict[str, Any]:
     async with transaction(pool) as conn:
         folder_id = str(payload.folder_id) if payload.folder_id else None
+        current = await conn.fetchval("SELECT library_id::text FROM biblo.notes WHERE id = $1::uuid", str(note_id))
+        target = str(payload.library_id) if payload.library_id else current
+        if current is not None and target != current:
+            result = await library_move.move_to_library(
+                conn, str(note_id), target, folder_id, if_match, dry_run=payload.dry_run
+            )
+            return result if payload.dry_run else _with_etag(response, result)
+        if payload.dry_run:
+            if current is None:
+                await notes.get_note(conn, str(note_id))  # 404
+            return {"impact": None}  # mesma biblioteca: nada muda de lugar além da pasta
         note = await notes.move_note(conn, str(note_id), folder_id, if_match)
     return _with_etag(response, note)
 

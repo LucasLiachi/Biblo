@@ -164,7 +164,7 @@ export function LibraryTree({ entries, activePath, error, actions }: LibraryTree
               e.preventDefault();
               if (isFolder) toggle(node.path);
               else if (node.kind !== "asset") actions.open(node.path);
-            } else if (e.key === "F2" && !isLibrary) actions.rename(node);
+            } else if (e.key === "F2") actions.rename(node); // biblioteca: só o nome exibido
             else if (e.key === "Delete" && !isLibrary) actions.remove(node);
             else if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
               const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -265,16 +265,14 @@ export function LibraryTree({ entries, activePath, error, actions }: LibraryTree
               <button type="button" role="menuitem" onClick={() => { setMenu(null); actions.newFolder(menuFolder); }}>
                 <FolderPlus size={14} /> Nova pasta
               </button>
+              <hr />
+              <button type="button" role="menuitem" onClick={() => { setMenu(null); actions.rename(menuEntry); }}>
+                Renomear <span className="kbd">F2</span>
+              </button>
               {menuEntry.type !== "library" && (
-                <>
-                  <hr />
-                  <button type="button" role="menuitem" onClick={() => { setMenu(null); actions.rename(menuEntry); }}>
-                    Renomear <span className="kbd">F2</span>
-                  </button>
-                  <button type="button" role="menuitem" className="danger" onClick={() => { setMenu(null); actions.remove(menuEntry); }}>
-                    Excluir <span className="kbd">Del</span>
-                  </button>
-                </>
+                <button type="button" role="menuitem" className="danger" onClick={() => { setMenu(null); actions.remove(menuEntry); }}>
+                  Excluir <span className="kbd">Del</span>
+                </button>
               )}
             </>
           )}

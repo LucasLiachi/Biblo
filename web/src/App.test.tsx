@@ -89,7 +89,7 @@ describe("App: guarda de sessão", () => {
 async function editNote(text: string) {
   await waitFor(() => expect(screen.getAllByRole("button", { name: "Sair" }).length).toBeGreaterThan(0));
   const tree = await screen.findByRole("tree", { name: "Bibliotecas" });
-  for (const name of ["second-brain", "knowledge", "TEC_Tecnologia", "IA_Inteligencia-Artificial"]) fireEvent.click(await within(tree).findByText(name));
+  for (const name of ["Second Brain", "knowledge", "TEC_Tecnologia", "IA_Inteligencia-Artificial"]) fireEvent.click(await within(tree).findByText(name));
   fireEvent.click(await within(tree).findByText("2026-06-12_TEC_IA_CORE_transformers-arquitetura_v01.md"));
   await screen.findByRole("group", { name: "Salvamento da nota" });
   await waitFor(() => expect((screen.getByLabelText("Editor") as HTMLTextAreaElement).value).not.toBe(""));
@@ -190,5 +190,21 @@ describe("App: estúdio bloqueado sob o login", () => {
     expect(studio.getAttribute("aria-hidden")).toBe("true");
     fireEvent.keyDown(window, { key: "k", code: "KeyK", ctrlKey: true });
     expect(screen.queryByRole("dialog", { name: "Busca e comandos" })).toBeNull();
+  });
+});
+
+describe("App: renomear biblioteca (item 8)", () => {
+  it("F2 na biblioteca abre o prompt, grava o nome e a árvore mostra o nome novo", async () => {
+    stub(true);
+    render(<App />);
+    const tree = await screen.findByRole("tree", { name: "Bibliotecas" });
+    const lib = await within(tree).findByText("Rascunhos");
+    fireEvent.keyDown(lib.closest(".tree-row") ?? lib, { key: "F2" });
+    const dialog = await screen.findByRole("dialog", { name: "Renomear biblioteca" });
+    const input = within(dialog).getByRole("textbox");
+    fireEvent.change(input, { target: { value: "Leituras 2026" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Renomear" }));
+    expect(await within(tree).findByText("Leituras 2026")).toBeTruthy();
+    expect(calls.some(([m, u]) => m === "PATCH" && u.startsWith("/api/v1/libraries/"))).toBe(true);
   });
 });

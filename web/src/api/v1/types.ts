@@ -168,6 +168,33 @@ export interface RenameInput {
   dry_run?: boolean;
 }
 
+/** Impacto de mover a nota para outra biblioteca (`POST /notes/{id}/move` com `library_id`). */
+export interface MoveImpact {
+  /** Notas da biblioteca de origem que citam esta e ficam com o link sem destino. */
+  backlinks_lost: Array<{ id: Id; title: string }>;
+  /** Links desta nota que não acham destino na biblioteca nova. */
+  unresolved_after: string[];
+  attachments_moved: string[];
+  /** Anexos usados também por outra nota: bloqueiam o move. */
+  attachments_shared: string[];
+  /** Já existe anexo de mesmo nome na biblioteca de destino: bloqueia o move. */
+  attachments_conflict: string[];
+  /** Entregas do Vegapunk ligadas à nota: bloqueiam o move (o registro fica preso à origem). */
+  deliveries: number;
+  contract_errors: Array<{ loc: Array<string | number>; msg: string }>;
+}
+
+export interface MoveInput {
+  folder_id: Id | null;
+  /** Outra biblioteca; omitido = mover de pasta na mesma. */
+  library_id?: Id;
+}
+
+export interface LibraryUpdate {
+  name?: string;
+  description?: string;
+}
+
 export interface RenameResult {
   /** Em `dry_run`, a nota como está (sem mudança). */
   note: Note;

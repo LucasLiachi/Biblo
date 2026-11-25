@@ -115,7 +115,7 @@ export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest; o
   };
   return (
     <DialogFrame title={request.title} onClose={onClose}>
-      <p>{request.message}</p>
+      <p style={{ whiteSpace: "pre-line" }}>{request.message}</p>
       {error && <div className="field-error" role="alert">{error}</div>}
       <div className="dialog-actions">
         <button type="button" className="btn btn-secondary" onClick={onClose}>Cancelar</button>

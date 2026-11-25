@@ -37,7 +37,7 @@ vi.mock("./components/MarkdownEditor", () => ({
 }));
 
 const SLUG = "2026-06-12_TEC_IA_CORE_transformers-arquitetura_v01";
-const FOLDERS = ["second-brain", "knowledge", "TEC_Tecnologia", "IA_Inteligencia-Artificial"];
+const FOLDERS = ["Second Brain", "knowledge", "TEC_Tecnologia", "IA_Inteligencia-Artificial"];
 
 let mock: MockApi;
 let calls: Array<[string, string]>;

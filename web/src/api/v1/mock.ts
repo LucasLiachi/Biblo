@@ -494,6 +494,16 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       return json(lib, 201);
     }
     if (is("GET", "libraries", null)) return json(library(p[1]));
+    if (is("PATCH", "libraries", null)) {
+      const lib = library(p[1]);
+      if ("slug" in b) fail(422, [{ loc: ["body", "slug"], msg: "Extra inputs are not permitted", type: "extra_forbidden" }]);
+      if (b.name !== undefined) {
+        if (!String(b.name).trim()) fail(422, [{ loc: ["body", "name"], msg: "O nome é obrigatório.", type: "missing" }]);
+        lib.name = String(b.name).trim();
+      }
+      if (b.description !== undefined) lib.description = String(b.description);
+      return json(lib);
+    }
     if (is("GET", "libraries", null, "tree")) return json(tree(p[1]));
 
     // pastas
@@ -592,6 +602,30 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     }
     if (is("POST", "notes", null, "move")) {
       const n = note(p[1]);
+      const toLib: Id = b.library_id ?? n.library_id;
+      if (toLib !== n.library_id) {
+        library(toLib);
+        const impact = {
+          backlinks_lost: backlinksOf(n).map((x) => ({ id: x.note.id, title: x.note.title })),
+          unresolved_after: parseWikilinks(n.body).map((l) => l.target).filter((t) => !resolve(toLib, t)),
+          attachments_moved: [] as string[],
+          attachments_shared: [] as string[],
+          attachments_conflict: [] as string[],
+          deliveries: 0,
+          contract_errors: [] as Array<{ loc: string[]; msg: string }>,
+        };
+        if (b.dry_run) return json({ impact });
+        checkIfMatch(n, headers);
+        checkActive(n);
+        const target = b.folder_id ?? null;
+        validate({ ...n, library_id: toLib, folder_id: target }, n.id);
+        n.library_id = toLib;
+        n.folder_id = target;
+        n.folder_path = target ? folder(target).path : "";
+        addRevision(n, "humano", "manual", { message: `Movida para ${library(toLib).slug}/${n.folder_path}` });
+        return json({ ...n, impact });
+      }
+      if (b.dry_run) return json({ impact: null });
       checkIfMatch(n, headers);
       checkActive(n);
       const target = b.folder_id ?? null;

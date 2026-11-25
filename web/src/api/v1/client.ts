@@ -20,6 +20,9 @@ import {
   type ImportReport,
   type Library,
   type LibraryCreate,
+  type LibraryUpdate,
+  type MoveImpact,
+  type MoveInput,
   type LibraryTree,
   type LinkResolution,
   type MarkdownImportInput,
@@ -257,8 +260,10 @@ export function createApiV1(options: ApiV1Options = {}) {
       archive: (id: Id, revision: number) => json<Note>(`/notes/${seg(id)}`, { method: "DELETE", revision }),
       /** Volta a nota arquivada para `ativa` (revisão `manual`). 409 se ela não estiver arquivada. */
       unarchive: (id: Id, revision: number) => json<Note>(`/notes/${seg(id)}/unarchive`, { method: "POST", json: {}, revision }),
-      move: (id: Id, input: { folder_id: Id | null }, revision: number) =>
-        post<Note>(`/notes/${seg(id)}/move`, input, revision),
+      move: (id: Id, input: MoveInput, revision: number) => post<Note>(`/notes/${seg(id)}/move`, input, revision),
+      /** Prévia do move para outra biblioteca: o impacto, sem gravar (`impact` nulo na mesma biblioteca). */
+      movePreview: (id: Id, input: MoveInput, revision: number) =>
+        post<{ impact: MoveImpact | null }>(`/notes/${seg(id)}/move`, { ...input, dry_run: true }, revision),
       /** Use `dry_run: true` para o diálogo mostrar a contagem antes de confirmar. */
       rename: (id: Id, input: RenameInput, revision: number) =>
         post<RenameResult>(`/notes/${seg(id)}/rename`, input, revision),
@@ -290,6 +295,8 @@ export function createApiV1(options: ApiV1Options = {}) {
       list: (opts: CallOptions = {}) => json<Library[]>("/libraries", { signal: opts.signal }),
       get: (id: Id, opts: CallOptions = {}) => json<Library>(`/libraries/${seg(id)}`, { signal: opts.signal }),
       create: (input: LibraryCreate) => post<Library>("/libraries", input),
+      /** Nome e descrição; o slug não muda. */
+      update: (id: Id, input: LibraryUpdate) => json<Library>(`/libraries/${seg(id)}`, { method: "PATCH", json: input }),
       tree: (id: Id, opts: CallOptions = {}) => json<LibraryTree>(`/libraries/${seg(id)}/tree`, { signal: opts.signal }),
     },
 
