@@ -9,9 +9,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import app.mcp  # noqa: F401
 from app.mcp.protocol import MCP_PROTOCOL_VERSION
 from app.mcp.stdio_server import run_stdio_server
+from app.middlewares.access import HUMAN
 from app.routers.mcp_routes import (
     _active_sessions,
+    _session_owners,
     mcp_messages_endpoint,
+    owner_key,
 )
 
 
@@ -48,7 +51,7 @@ class TestMcpTransports(unittest.TestCase):
         mock_request.json = AsyncMock(return_value={"jsonrpc": "2.0", "id": 1, "method": "ping"})
 
         res = asyncio.run(
-            mcp_messages_endpoint(request=mock_request, session_id="sessao-fantasma")
+            mcp_messages_endpoint(request=mock_request, session_id="sessao-fantasma", principal=HUMAN)
         )
         self.assertEqual(res.status_code, 404)
 
@@ -57,6 +60,7 @@ class TestMcpTransports(unittest.TestCase):
         session_id = "test-session-123"
         queue: asyncio.Queue[str] = asyncio.Queue()
         _active_sessions[session_id] = queue
+        _session_owners[session_id] = owner_key(HUMAN)
 
         try:
             mock_request = MagicMock()
@@ -65,7 +69,7 @@ class TestMcpTransports(unittest.TestCase):
             )
 
             res = asyncio.run(
-                mcp_messages_endpoint(request=mock_request, session_id=session_id)
+                mcp_messages_endpoint(request=mock_request, session_id=session_id, principal=HUMAN)
             )
             self.assertEqual(res.status_code, 202)
 
@@ -77,6 +81,7 @@ class TestMcpTransports(unittest.TestCase):
             self.assertEqual(data["result"], {})
         finally:
             _active_sessions.pop(session_id, None)
+            _session_owners.pop(session_id, None)
 
 
 if __name__ == "__main__":

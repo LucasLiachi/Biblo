@@ -9,6 +9,7 @@ import sys
 import app.mcp  # noqa: F401
 from app.mcp.dispatcher import McpDispatcher
 from app.mcp.resources import read_resource_handler
+from app.mcp.tools_explore import register_explore_tools
 from app.mcp.tools_read import register_read_tools
 from app.mcp.tools_write import register_write_tools
 
@@ -27,6 +28,8 @@ def create_configured_dispatcher() -> McpDispatcher:
 
     # Registra ferramentas de leitura e busca
     register_read_tools(dispatcher)
+    # Exploração só de leitura: catálogo, leitura pelo nome, relacionadas, conferências e histórico
+    register_explore_tools(dispatcher)
 
     # Registra as ferramentas de escrita (desligadas, com mensagem clara)
     register_write_tools(dispatcher)
