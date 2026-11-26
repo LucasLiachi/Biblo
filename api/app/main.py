@@ -2,11 +2,9 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
 
 from app import db
 from app.config import settings
@@ -92,62 +90,10 @@ async def health_check() -> dict[str, object]:
     return {"status": "ok", "db_connected": db.pool() is not None}
 
 
-class SessionLogin(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    token: str = Field(min_length=1, max_length=1024)
-
-
-def _cross_site(request: Request) -> bool:
-    origin = request.headers.get("origin")
-    if origin is not None and origin not in settings.ALLOWED_ORIGINS:
-        return True
-    return request.headers.get("sec-fetch-site") == "cross-site"
-
-
 @app.get("/api/session", tags=["Sessão"])
 async def session_status(request: Request) -> dict[str, bool]:
-    """Diz se a requisição já tem sessão humana. Nunca emite cookie nem devolve o token (decisão de 2026-11-04)."""
+    """Diz se a requisição é do humano (par TCP = biblo_web ou X-Biblo-Token). Nunca devolve o token."""
     return {"authenticated": auth_session.is_human_request(request)}
-
-
-@app.post("/api/session", tags=["Sessão"], status_code=204)
-async def login(body: SessionLogin, request: Request) -> Response:
-    """Login do humano: confere o SESSION_TOKEN colado na tela e grava o cookie de sessão assinada.
-
-    Limite de tentativas por IP antes de comparar, para o 429 não revelar se o token confere.
-    """
-    if _cross_site(request):  # o SecurityMiddleware já barra; repetido aqui porque esta rota emite a sessão
-        return Response(status_code=403)
-    retry_after = auth_session.register_attempt(request.client.host if request.client else "desconhecido")
-    if retry_after is not None:
-        return JSONResponse(
-            status_code=429,
-            content={"detail": "Muitas tentativas. Aguarde e tente de novo."},
-            headers={"Retry-After": str(retry_after)},
-        )
-    if not auth_session.token_matches(body.token):
-        log.warning("Login recusado (token inválido).")
-        return JSONResponse(status_code=401, content={"detail": "Token de sessão inválido."})
-    response = Response(status_code=204)
-    response.set_cookie(
-        auth_session.COOKIE_NAME,
-        auth_session.issue(),
-        max_age=auth_session.SESSION_TTL_SECONDS,
-        httponly=True,
-        samesite="strict",
-        path=auth_session.COOKIE_PATH,
-        secure=False,
-    )
-    return response
-
-
-@app.delete("/api/session", tags=["Sessão"], status_code=204)
-async def logout(request: Request) -> Response:
-    """Apaga o cookie e revoga a sessão que ele carregava."""
-    auth_session.revoke(request.cookies.get(auth_session.COOKIE_NAME))
-    response = Response(status_code=204)
-    response.delete_cookie(auth_session.COOKIE_NAME, path=auth_session.COOKIE_PATH, httponly=True, samesite="strict")
-    return response
 
 
 app.include_router(search_v1_router)

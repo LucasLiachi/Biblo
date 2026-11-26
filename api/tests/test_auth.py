@@ -13,7 +13,7 @@ from app import db
 from app.config import settings
 from app.main import app
 from app.middlewares.access import Principal, require_human_session, require_scope
-from app.services import auth, auth_session
+from app.services import auth
 
 SESSION = {"X-Biblo-Token": settings.SESSION_TOKEN}
 
@@ -111,11 +111,12 @@ def test_require_scope_rejects_unknown_scope() -> None:
         require_scope()
 
 
-async def test_human_session_by_header_or_cookie(client: httpx.AsyncClient) -> None:
+async def test_human_session_by_header_or_web_peer(client: httpx.AsyncClient) -> None:
     res = await client.get("/humano", headers=SESSION)
     assert res.status_code == 200 and res.json() == {"kind": "humano", "actor": "humano"}
-    client.cookies.set("biblo_session", auth_session.issue())
-    assert (await client.get("/humano")).status_code == 200
+    web = httpx.ASGITransport(app=client._transport.app, client=(settings.WEB_PROXY_IP, 1))  # type: ignore[attr-defined]
+    async with httpx.AsyncClient(transport=web, base_url="http://localhost") as c:
+        assert (await c.get("/humano")).status_code == 200
 
 
 async def test_no_credential_is_401_with_bearer_challenge(client: httpx.AsyncClient) -> None:
@@ -141,10 +142,9 @@ async def test_well_formed_bearer_without_database_is_503(client: httpx.AsyncCli
     assert res.status_code == 503
 
 
-async def test_bearer_wins_over_session_cookie(client: httpx.AsyncClient) -> None:
+async def test_bearer_wins_over_session_header(client: httpx.AsyncClient) -> None:
     """Credencial explícita de serviço não herda a sessão humana do mesmo cliente HTTP (menor privilégio)."""
-    client.cookies.set("biblo_session", auth_session.issue())
-    assert (await client.get("/ler", headers={"Authorization": "Bearer nao-e-token"})).status_code == 401
+    assert (await client.get("/ler", headers={**SESSION, "Authorization": "Bearer nao-e-token"})).status_code == 401
 
 
 # ── Host e CORS do app real ────────────────────────────────────────────────────────────────────────────────
@@ -164,7 +164,7 @@ async def test_clients_routes_require_human_session_even_without_database() -> N
 
 
 async def test_human_session_origin_is_swapped_in_one_place(client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A origem da sessão (cookie do login ou X-Biblo-Token) é decidida só em `access.human_session_check`."""
+    """A origem da sessão (par TCP = biblo_web ou X-Biblo-Token) é decidida só em `access.human_session_check`."""
     from app.middlewares import access
 
     monkeypatch.setattr(access, "human_session_check", lambda request: False)

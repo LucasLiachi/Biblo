@@ -6,7 +6,7 @@ import { findNoteByPath, pathOfNote } from "./notePaths";
 describe("notePaths: ligação entre o caminho de arquivo e a nota do banco", () => {
   const setup = () => {
     const mock = createMockApi();
-    return { mock, api: createApiV1({ fetch: mock.fetch, sessionUrl: null }) };
+    return { mock, api: createApiV1({ fetch: mock.fetch }) };
   };
 
   it("pathOfNote monta biblioteca/pasta/slug.md e findNoteByPath volta para a mesma nota", async () => {

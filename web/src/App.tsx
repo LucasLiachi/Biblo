@@ -1,7 +1,7 @@
-import { FilePlus2, LibraryBig, LogOut } from "lucide-react";
+import { FilePlus2, LibraryBig } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { ApiError, ConflictError, api, forgetSession } from "./api/client";
+import { ApiError, ConflictError, api } from "./api/client";
 import type { Note, NoteSummary } from "./api/v1";
 import { apiV1 } from "./api/v1/instance";
 import { AppHeader } from "./components/AppHeader";
@@ -16,9 +16,8 @@ import { KnowledgeTools, NOTE_TOOLS, type KnowledgeTool } from "./components/Kno
 import { LibraryTree, type LibraryActions } from "./components/LibraryTree";
 import { NoteWorkspace, readSplitMode, writeSplitMode } from "./components/NoteWorkspace";
 import type { SplitMode } from "./components/SplitView";
-import { Login } from "./components/Login";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
-import { clearPendingConflicts, type UseSaveResult } from "./hooks/useSave";
+import type { UseSaveResult } from "./hooks/useSave";
 import { createReloadGate } from "./lib/reloadGate";
 import { describeMoveImpact, moveBlocked } from "./lib/moveImpact";
 import { pathOfNote } from "./lib/notePaths";
@@ -57,34 +56,11 @@ const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringif
 const errorMessage = (err: unknown) => (err instanceof Error ? err.message : "Erro inesperado.");
 
 /**
- * Guarda de sessão: sem sessão mostra só o `Login` (o estúdio nem monta, então não chama a API). Se a sessão cair
- * depois (401 em qualquer cliente), o `Login` aparece por cima e o estúdio continua montado, sem perder o que está
- * aberto; enquanto isso o estúdio fica `inert`/`aria-hidden` e os atalhos não disparam. Sair grava o que estiver
- * pendente (e pede confirmação se algo não gravou), chama `DELETE /api/session` e só desmonta o estúdio se deu certo.
+ * Guarda de sessão: não há login. Se a API confirma que o pedido é do humano (veio pelo biblo_web), mostra o estúdio;
+ * se disser que não, mostra um aviso fixo com o endereço certo.
  */
 export function App() {
   const session = useSession();
-  const [studioMounted, setStudioMounted] = useState(false);
-
-  useEffect(() => {
-    if (session.status === "authenticated") setStudioMounted(true);
-    else if (session.needsLogin && session.reason !== "expired") setStudioMounted(false);
-  }, [session.status, session.needsLogin, session.reason]);
-
-  const { logout } = session;
-  const handleLogout = useCallback(async () => {
-    await logout(); // rejeita se o DELETE falhar: o estúdio mostra o aviso
-    forgetSession();
-    apiV1.reset(); // o cliente v1 também esquece a sessão conferida
-    clearPendingConflicts();
-  }, [logout]);
-
-  // Os rascunhos não gravados (store do módulo, com corpos de nota) não podem aparecer para quem entrar depois na
-  // mesma aba: limpam ao sair (e a geração da sessão sobe, então flushes tardios do estúdio desmontado são
-  // ignorados). Na expiração (401) eles ficam: o rascunho é do mesmo usuário, que vai entrar de novo.
-  useEffect(() => {
-    if (session.needsLogin && session.reason === "logout") clearPendingConflicts();
-  }, [session.needsLogin, session.reason]);
 
   if (session.status === "checking") {
     return (
@@ -103,22 +79,18 @@ export function App() {
       </div>
     );
   }
-
-  const showStudio = session.status === "authenticated" || (studioMounted && session.reason === "expired");
-  return (
-    <>
-      {showStudio && <Studio onLogout={handleLogout} blocked={session.needsLogin} />}
-      {session.needsLogin && <Login login={session.login} reason={showStudio ? "expired" : session.reason} />}
-    </>
-  );
+  if (session.status === "unauthenticated") {
+    return (
+      <div className="workspace-empty">
+        <p role="alert">Abra o Biblo por http://127.0.0.1:6110</p>
+      </div>
+    );
+  }
+  return <Studio />;
 }
 
-function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked: boolean }) {
+function Studio() {
   const [theme, setTheme] = useState(readTheme);
-  const [logoutError, setLogoutError] = useState<string | null>(null);
-  // Sob o login (sessão caiu), os atalhos globais não agem no estúdio escondido.
-  const blockedRef = useRef(blocked);
-  blockedRef.current = blocked;
   const [libraryOpen, setLibraryOpen] = useState(true);
   const [chatOpen, setChatOpen] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -695,98 +667,28 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
     return () => window.removeEventListener("beforeunload", warn);
   }, [flushAll]);
 
-  // Depois de entrar de novo, regrava o que falhou com 401 enquanto a sessão estava expirada.
-  const wasBlocked = useRef(blocked);
-  useEffect(() => {
-    if (wasBlocked.current && !blocked) {
-      void flushAll();
-      void activeSaveRef.current?.flush();
-    }
-    wasBlocked.current = blocked;
-  }, [blocked, flushAll]);
-
-  const unlessBlocked = (fn: () => void) => () => {
-    if (!blockedRef.current) fn();
-  };
   const toggleSplit = () => changeSplitMode(splitMode === "single" ? "editor-preview" : "single");
   useKeyboardShortcuts({
-    onCloseTab: unlessBlocked(() => activePath && void closeDoc(activePath)),
-    onToggleLibraries: unlessBlocked(() => setLibraryOpen((v) => !v)),
-    onToggleChat: unlessBlocked(() => setChatOpen((v) => !v)),
-    onFocusMode: unlessBlocked(() => {
+    onCloseTab: (() => activePath && void closeDoc(activePath)),
+    onToggleLibraries: (() => setLibraryOpen((v) => !v)),
+    onToggleChat: (() => setChatOpen((v) => !v)),
+    onFocusMode: (() => {
       // Modo foco: some com as laterais; repetir o atalho traz as duas de volta.
       const anyOpen = libraryOpen || chatOpen;
       setLibraryOpen(!anyOpen);
       setChatOpen(!anyOpen);
     }),
-    onCommandPalette: unlessBlocked(() => setPaletteOpen((v) => !v)),
-    onQuickSwitcher: unlessBlocked(() => libraryId && setTool("quick-switcher")),
-    onRename: unlessBlocked(() => activeNote && void openTool("rename")),
+    onCommandPalette: (() => setPaletteOpen((v) => !v)),
+    onQuickSwitcher: (() => libraryId && setTool("quick-switcher")),
+    onRename: (() => activeNote && void openTool("rename")),
     // Um só Ctrl+S: nota do banco grava pela fila do useSave (a SaveBar não escuta a janela), arquivo pelo PUT.
-    onSave: unlessBlocked(() => {
+    onSave: (() => {
       if (activeSaveRef.current) void activeSaveRef.current.save();
       else if (activePath) void saveNow(activePath);
     }),
   });
 
   const activeDoc = docs.find((d) => d.path === activePath) ?? null;
-  const finishLogout = async () => {
-    setLogoutError(null);
-    try {
-      await onLogout();
-    } catch (err) {
-      setLogoutError(`Não foi possível encerrar a sessão (${errorMessage(err)}). Tente de novo.`);
-    }
-  };
-  // Sair: grava o que estiver pendente; se algo não gravou (erro, conflito, sessão já expirada), pergunta antes.
-  // A decisão fica num efeito: só depois do render o estado dos documentos reflete o resultado das gravações.
-  const [logoutRequested, setLogoutRequested] = useState(false);
-  const noteUnsaved = useRef(false);
-  const logout = async () => {
-    await flushAll();
-    const outcome = await activeSaveRef.current?.flush();
-    const s = activeSaveRef.current;
-    // O resultado do flush manda: `s` é o hook do último render, e `status`/`pending` ainda mostram o rascunho que o
-    // próprio flush acabou de gravar (D5: perguntava "não gravadas" com o PATCH ok). O estado do hook só decide
-    // quando o flush não gravou nada (`ignorado`: conflito aberto, nota não carregada ou nada pendente).
-    noteUnsaved.current =
-      outcome?.outcome === "conflito" ||
-      outcome?.outcome === "erro" ||
-      (outcome?.outcome !== "salvo" &&
-        Boolean(s && (s.conflict || s.status === "conflito" || s.status === "erro" || s.status === "alterado" || s.pending)));
-    setLogoutRequested(true);
-  };
-  useEffect(() => {
-    if (!logoutRequested) return;
-    setLogoutRequested(false);
-    const pending =
-      docs.some((d) => d.content !== d.savedContent || d.state === "conflict" || d.state === "error") ||
-      noteUnsaved.current;
-    if (!pending) {
-      void finishLogout();
-      return;
-    }
-    setConfirm({
-      title: "Sair",
-      message: "Há alterações não gravadas. Sair mesmo assim?",
-      confirmLabel: "Sair mesmo assim",
-      danger: true,
-      onConfirm: finishLogout,
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [logoutRequested, docs]);
-  const logoutButton = (
-    <>
-      <button type="button" className="btn btn-ghost" onClick={() => void logout()} title="Encerrar a sessão neste navegador">
-        <LogOut size={14} aria-hidden="true" /> Sair
-      </button>
-      {logoutError && (
-        <span role="alert" style={{ color: "var(--status-danger-fg)", fontSize: "var(--text-sm)" }}>
-          {logoutError}
-        </span>
-      )}
-    </>
-  );
   const registerSave = useCallback((save: UseSaveResult | null) => {
     activeSaveRef.current = save;
     if (!save) {
@@ -797,7 +699,7 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
   const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
 
   return (
-    <div className="studio" inert={blocked} aria-hidden={blocked || undefined}>
+    <div className="studio">
       <AppHeader
         index={index}
         saveState={activeNoteId ? noteState : (activeDoc?.state ?? null)}
@@ -820,7 +722,6 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
             <ErrorBoundary area="Bibliotecas">
               <LibraryTree entries={entries} activePath={activePath ?? undefined} error={treeError} actions={libraryActions} />
             </ErrorBoundary>
-            <div style={{ padding: "var(--space-2)", borderTop: "1px solid var(--border)" }}>{logoutButton}</div>
           </div>
         )}
 
@@ -848,7 +749,6 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
                       <button type="button" className="btn btn-ghost" onClick={() => setPaletteOpen(true)}>
                         Buscar <span className="kbd">Ctrl P</span>
                       </button>
-                      {!libraryOpen && logoutButton}
                     </div>
                   </>
                 ) : (
@@ -861,7 +761,6 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
                       <button type="button" className="btn btn-primary" onClick={newLibrary}>
                         <LibraryBig size={14} /> Nova biblioteca
                       </button>
-                      {!libraryOpen && logoutButton}
                     </div>
                   </>
                 )}

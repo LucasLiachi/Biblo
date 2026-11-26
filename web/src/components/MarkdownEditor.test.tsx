@@ -102,7 +102,7 @@ describe("MarkdownEditor: modos (CA11)", () => {
 describe("MarkdownEditor com o cliente v1 (CA1, CA9)", () => {
   const v1 = () => {
     const mock = createMockApi();
-    return { mock, apiV1: createApiV1({ fetch: mock.fetch, sessionUrl: null }) };
+    return { mock, apiV1: createApiV1({ fetch: mock.fetch }) };
   };
 
   it("clicar num wikilink para nota inexistente chama onCreateFromLink", async () => {
@@ -172,7 +172,7 @@ describe("MarkdownEditor: integração (achados do ED-T04)", () => {
 
   it("Ctrl+clique no modo fonte em nota inexistente chama onCreateFromLink", async () => {
     const mock = createMockApi();
-    const apiV1 = createApiV1({ fetch: mock.fetch, sessionUrl: null });
+    const apiV1 = createApiV1({ fetch: mock.fetch });
     const onCreateFromLink = vi.fn();
     const { container, act } = await setup("[[nota-inexistente]]", { apiV1, libraryId: FIXTURE_IDS.secondBrain, onCreateFromLink });
     await act(async () => fire(radio(container, "Fonte"), "click"));

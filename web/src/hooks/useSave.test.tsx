@@ -30,7 +30,7 @@ function saveTypes() {
 }
 
 async function setup(opts: { fetch?: typeof fetch } = {}) {
-  const api = createApiV1({ fetch: opts.fetch ?? mock.fetch, sessionUrl: null });
+  const api = createApiV1({ fetch: opts.fetch ?? mock.fetch });
   const hook = renderHook(({ id }: { id: string | null }) => useSave(id, { api }), { initialProps: { id: ID as string | null } });
   await flush();
   return { api, hook, current: () => hook.result.current as UseSaveResult };

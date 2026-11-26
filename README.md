@@ -113,7 +113,7 @@ A API não confia em "é localhost". Detalhes em [`.docs/arquitetura.md`](.docs/
 
 | Ameaça | Proteção |
 | :--- | :--- |
-| Site malicioso escrevendo nas bibliotecas (CSRF) | Sessão em cookie `HttpOnly` + `SameSite=Strict`; escrita exige `application/json`; `Origin` e `Sec-Fetch-Site` verificados |
+| Site malicioso escrevendo nas bibliotecas (CSRF) | Sem login: a API só trata como humano o pedido que chega pelo `biblo_web` (par TCP, sem `--proxy-headers`; `X-Forwarded-For` forjado é ignorado) ou traz `X-Biblo-Token`; o nginx responde 421 a `Host` desconhecido; escrita exige `application/json`; `Origin` e `Sec-Fetch-Site` verificados |
 | DNS rebinding | `TrustedHostMiddleware` (só `localhost`, `127.0.0.1`, `biblo_api`) |
 | Path traversal | `resolve_safe_path`: resolução canônica, sem `..`, sem symlink, sem caminho absoluto, extensões permitidas |
 | XSS por nota, asset ou resposta da IA | Markdown sem HTML bruto + DOMPurify; SVG servido como anexo; CSP `script-src 'self'` |

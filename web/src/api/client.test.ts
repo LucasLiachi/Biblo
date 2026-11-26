@@ -1,23 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, api, forgetSession } from "./client";
-import { NEEDS_LOGIN_EVENT } from "./v1/client";
-import { apiV1 } from "./v1/instance";
+import { ApiError, api } from "./client";
 import { createMockApi, type MockApi } from "./v1/mock";
 
 /** Cliente de arquivos (antigo): a sessão vem do mock do v1 (`/api/session`); o resto responde da fila. */
 let mock: MockApi;
 let urls: Array<[string, string]>;
 let routes: (path: string, init: RequestInit) => Response;
-const needsLogin = vi.fn();
 
 const jsonRes = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 beforeEach(() => {
-  forgetSession();
-  apiV1.reset();
-  mock = createMockApi({ authenticated: false, token: "certo" });
+  mock = createMockApi({ authenticated: false });
   urls = [];
   routes = () => jsonRes({ tree: [] });
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -27,42 +22,24 @@ beforeEach(() => {
     if (!mock.session.authenticated) return jsonRes({ detail: "Sessão inválida." }, 401);
     return routes(url, init);
   });
-  window.addEventListener(NEEDS_LOGIN_EVENT, needsLogin);
-  needsLogin.mockClear();
 });
 
 afterEach(() => {
-  window.removeEventListener(NEEDS_LOGIN_EVENT, needsLogin);
   vi.unstubAllGlobals();
 });
 
 describe("cliente antigo: sessão", () => {
-  it("sem sessão: sinaliza needsLogin e não chama a rota", async () => {
+  it("não confere a sessão antes: chama a rota direto e o 401 vira ApiError", async () => {
     const err = await api.tree().catch((e) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect(err.status).toBe(401);
-    expect(urls).toEqual([["GET", "/api/session"]]);
-    expect(needsLogin).toHaveBeenCalledTimes(1);
+    expect(urls).toEqual([["GET", "/api/v1/libraries"]]);
   });
 
-  it("depois do login (mock), as rotas passam e a sessão é conferida uma vez", async () => {
-    await mock.fetch("/api/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: "certo" }) });
-    expect((await api.tree()).length).toBeGreaterThan(0);
-    expect((await api.tree()).length).toBeGreaterThan(0);
-    expect(urls.filter(([, u]) => u === "/api/session")).toHaveLength(1);
-    expect(needsLogin).not.toHaveBeenCalled();
-  });
-
-  it("401 depois do login (expirou ou saiu): sinaliza needsLogin, sem tentar abrir a sessão de novo", async () => {
+  it("com a sessão aberta, as rotas passam sem consultar /api/session", async () => {
     mock.session.authenticated = true;
-    await api.tree();
-    mock.session.expire();
-    const err = await api.tree().catch((e) => e);
-    expect(err).toBeInstanceOf(ApiError);
-    expect(err.status).toBe(401);
-    expect(needsLogin).toHaveBeenCalledTimes(1);
-    expect(urls.filter(([, u]) => u === "/api/session")).toHaveLength(1);
-    expect(urls.filter(([m]) => m !== "GET")).toEqual([]);
+    expect((await api.tree()).length).toBeGreaterThan(0);
+    expect(urls.filter(([, u]) => u === "/api/session")).toHaveLength(0);
   });
 });
 
