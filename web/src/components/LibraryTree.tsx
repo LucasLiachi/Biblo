@@ -10,6 +10,7 @@ import {
   Library,
   LibraryBig,
   PenTool,
+  Trash2,
   Workflow,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type JSX, type MouseEvent } from "react";
@@ -27,6 +28,8 @@ export interface LibraryActions {
   rename: (entry: LibraryEntry) => void;
   move: (source: string, targetFolder: string) => void;
   remove: (entry: LibraryEntry) => void;
+  /** Lixeira da biblioteca (notas arquivadas). */
+  openTrash?: (entry: LibraryEntry) => void;
 }
 
 interface LibraryTreeProps {
@@ -269,6 +272,11 @@ export function LibraryTree({ entries, activePath, error, actions }: LibraryTree
               <button type="button" role="menuitem" onClick={() => { setMenu(null); actions.rename(menuEntry); }}>
                 Renomear <span className="kbd">F2</span>
               </button>
+              {menuEntry.type === "library" && actions.openTrash && (
+                <button type="button" role="menuitem" onClick={() => { setMenu(null); actions.openTrash?.(menuEntry); }}>
+                  <Trash2 size={14} /> Lixeira
+                </button>
+              )}
               {menuEntry.type !== "library" && (
                 <button type="button" role="menuitem" className="danger" onClick={() => { setMenu(null); actions.remove(menuEntry); }}>
                   Excluir <span className="kbd">Del</span>

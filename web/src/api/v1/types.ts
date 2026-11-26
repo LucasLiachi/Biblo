@@ -107,6 +107,8 @@ export interface NoteSummary extends NoteRef {
   content_hash: string;
   tags: string[];
   updated_at: IsoDateTime;
+  /** Quando foi arquivada (só nas arquivadas; a API devolve `null` nas ativas). */
+  archived_at?: IsoDateTime | null;
 }
 
 export interface Note extends NoteSummary {

@@ -12,6 +12,7 @@ import {
   Paperclip,
   PenTool,
   Search,
+  Trash2,
   Workflow,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type JSX } from "react";
@@ -39,6 +40,7 @@ export interface CommandPaletteProps {
   onOpenGlobalGraph?: () => void;
   onOpenHealth?: () => void;
   onOpenAttachments?: () => void;
+  onOpenTrash?: () => void;
 }
 
 interface Item {
@@ -68,6 +70,7 @@ export function CommandPalette({
   onOpenGlobalGraph,
   onOpenHealth,
   onOpenAttachments,
+  onOpenTrash,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
@@ -138,6 +141,7 @@ export function CommandPalette({
       { id: "cmd:global-graph", group: "Comandos", label: "Grafo global do conhecimento", icon: <Network size={14} aria-hidden="true" />, handler: onOpenGlobalGraph, run: close(onOpenGlobalGraph) },
       { id: "cmd:health", group: "Comandos", label: "Saúde do conhecimento", icon: <Activity size={14} aria-hidden="true" />, handler: onOpenHealth, run: close(onOpenHealth) },
       { id: "cmd:attachments", group: "Comandos", label: "Biblioteca de anexos", icon: <Paperclip size={14} aria-hidden="true" />, handler: onOpenAttachments, run: close(onOpenAttachments) },
+      { id: "cmd:trash", group: "Comandos", label: "Lixeira (notas arquivadas)", icon: <Trash2 size={14} aria-hidden="true" />, handler: onOpenTrash, run: close(onOpenTrash) },
       ...(onNewDiagram ? [{ id: "cmd:diagram", group: "Comandos", label: "Novo diagrama", icon: <Workflow size={14} aria-hidden="true" />, handler: onNewDiagram, run: close(onNewDiagram) }] : []),
       { id: "cmd:library", group: "Comandos", label: "Nova biblioteca", icon: <LibraryBig size={14} aria-hidden="true" />, handler: onNewLibrary, run: close(onNewLibrary) },
       { id: "cmd:theme", group: "Comandos", label: "Alternar tema claro/escuro", icon: <Moon size={14} aria-hidden="true" />, handler: onToggleTheme, run: close(onToggleTheme) },
@@ -164,6 +168,7 @@ export function CommandPalette({
     onOpenGlobalGraph,
     onOpenHealth,
     onOpenAttachments,
+    onOpenTrash,
   ]);
 
   useEffect(() => {

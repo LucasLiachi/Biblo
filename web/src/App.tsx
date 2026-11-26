@@ -146,6 +146,8 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
   const [splitMode, setSplitMode] = useState<SplitMode>(readSplitMode);
   const [secondNoteId, setSecondNoteId] = useState<string | null>(null);
   const [fallbackLibraryId, setFallbackLibraryId] = useState<string | null>(null);
+  /** Biblioteca da Lixeira quando aberta pelo menu da árvore (pode não ser a de trabalho). */
+  const [trashLibraryId, setTrashLibraryId] = useState<string | null>(null);
   const activeSaveRef = useRef<UseSaveResult | null>(null);
   const reloadGate = useRef(createReloadGate()).current;
 
@@ -513,9 +515,26 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
     [flushAll, refreshTree],
   );
 
+  /** Abre a Lixeira na biblioteca do menu (`slug`) ou, sem ela, na biblioteca de trabalho. */
+  const openTrash = (slug: string | null) => {
+    if (!slug) {
+      setTrashLibraryId(null);
+      setTool("trash");
+      return;
+    }
+    apiV1.libraries
+      .list()
+      .then((libs) => {
+        setTrashLibraryId(libs.find((l) => l.slug === slug)?.id ?? null);
+        setTool("trash");
+      })
+      .catch(() => undefined);
+  };
+
   const libraryActions: LibraryActions = {
     open: (path) => void openPath(path),
     newLibrary,
+    openTrash: (entry) => openTrash(entry.path),
     newNote: (folder) => createDocument(folder, "markdown"),
     newFolder: (folder) =>
       setPrompt({
@@ -916,6 +935,7 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
           onOpenGlobalGraph={libraryId ? () => setTool("graph") : undefined}
           onOpenHealth={libraryId ? () => setTool("health") : undefined}
           onOpenAttachments={libraryId ? () => setTool("attachments") : undefined}
+          onOpenTrash={libraryId ? () => openTrash(null) : undefined}
         />
       )}
       {tool && (
@@ -925,6 +945,7 @@ function Studio({ onLogout, blocked }: { onLogout: () => Promise<void>; blocked:
           note={activeNoteId ? activeNote : null}
           libraryId={libraryId}
           newNoteTitle={newNoteTitle}
+          toolLibraryId={tool === "trash" ? trashLibraryId : null}
           onClose={() => setTool(null)}
           onOpenNote={(id) => void openNoteById(id)}
           onNoteChanged={noteChangedOutside}
