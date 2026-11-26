@@ -452,6 +452,33 @@ async def test_0005_delivery_no_longer_pins_note_to_library_and_reverts(connect:
     assert (await migrator.migrate(conn, migrator.load_migrations()[:5])).applied == [5]
     names = await _fk_names(conn)
     assert "deliveries_note_exists" in names and "deliveries_note_same_library" not in names
+
+    # entrega nunca fica órfã: nota inexistente é recusada e nota com entrega não pode ser apagada
+    lib, other = await _library(conn), await _library(conn, "outra")
+    note = await _note(conn, lib, None)
+    rev = await conn.fetchval("SELECT id FROM biblo.note_revisions WHERE note_id = $1", note)
+    client = await conn.fetchval(
+        "INSERT INTO biblo.api_clients (name, token_prefix, token_hash, scopes) VALUES ('vp', 'vp_12345', 'h', '{publicar}')"
+        " RETURNING id"
+    )
+    ins = (
+        "INSERT INTO biblo.deliveries (client_id, idempotency_key, kind, library_id, note_id, revision_id)"
+        " VALUES ($1, $2, 'criar', $3, $4, $5)"
+    )
+    with pytest.raises(asyncpg.ForeignKeyViolationError):
+        await conn.execute(ins, client, "orfa", lib, uuid.uuid4(), rev)
+    await conn.execute(ins, client, "item-1", lib, note, rev)
+    with pytest.raises(asyncpg.ForeignKeyViolationError):
+        await conn.execute("DELETE FROM biblo.notes WHERE id = $1", note)
+
+    # a nota entregue muda de biblioteca; a reversão então falha sem mudar nada
+    await conn.execute("UPDATE biblo.notes SET library_id = $2 WHERE id = $1", note, other)
+    with pytest.raises(asyncpg.ForeignKeyViolationError):
+        await migrator.rollback(conn, 5)
+    assert await _versions(conn) == [1, 2, 3, 4, 5]
+    assert "deliveries_note_exists" in await _fk_names(conn)
+
+    await conn.execute("UPDATE biblo.notes SET library_id = $2 WHERE id = $1", note, lib)
     await migrator.rollback(conn, 5)
     assert "deliveries_note_same_library" in await _fk_names(conn)
     assert (await migrator.migrate(conn, migrator.load_migrations()[:5])).applied == [5]
