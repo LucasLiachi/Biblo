@@ -53,14 +53,13 @@ async def test_other_ip_is_not_human_even_with_forged_forwarded_for(client: http
     assert (await client.get("/api/session", headers=forged)).json() == {"authenticated": False}
 
 
-async def test_web_peer_with_invalid_bearer_is_401_and_with_service_token_in_human_route_is_403(
+async def test_web_peer_with_invalid_bearer_is_401_and_with_service_token_never_human(
     web: httpx.AsyncClient,
 ) -> None:
     assert (await web.get("/api/index/status", headers={"Authorization": "Bearer nao-e-token"})).status_code == 401
     token = auth.generate_token().token
     res = await web.get("/api/index/status", headers={"Authorization": f"Bearer {token}"})
-    assert res.status_code in (401, 403, 503)  # sem banco o token de serviço não valida; nunca vira humano
-    assert res.status_code != 200
+    assert res.status_code in (401, 503)  # sem banco o token não valida; o 403 com token válido está em test_clients.py
 
 
 async def test_x_biblo_token_from_other_ip_passes(client: httpx.AsyncClient) -> None:
@@ -112,3 +111,20 @@ async def test_cookie_is_no_longer_a_credential(client: httpx.AsyncClient) -> No
     client.cookies.set("biblo_session", settings.SESSION_TOKEN)
     assert (await client.get("/api/index/status")).status_code == 401
     assert not hasattr(auth_session, "issue")
+
+
+async def test_cross_site_is_403_on_every_method_under_api(web: httpx.AsyncClient) -> None:
+    cross = {"Sec-Fetch-Site": "cross-site"}
+    assert (await web.get("/api/v1/notes", headers=cross)).status_code == 403
+    assert (await web.get("/api/session", headers=cross)).status_code == 403
+    assert (await web.get("/api/v1/notes", headers={"Sec-Fetch-Site": "same-origin"})).status_code != 403
+    assert (await web.get("/api/v1/notes")).status_code != 403
+
+
+def test_dockerfile_cmd_disables_proxy_headers() -> None:
+    """uvicorn novo liga proxy_headers por padrão; sem a flag, X-Forwarded-For forjado vira o IP da sessão humana."""
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text()
+    cmd = next(line for line in text.splitlines() if line.startswith("CMD "))
+    assert "--no-proxy-headers" in cmd

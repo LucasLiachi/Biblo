@@ -46,7 +46,7 @@ x-api-env: &api-env
   BIBLO_SERVICE_TOKEN_DIR: /run/biblo-service
   # athena.token em diretório só dele (AK-T02): o Athena o monta :ro.
   BIBLO_ATHENA_TOKEN_DIR: /run/biblo-athena
-  # Pedido cujo par TCP é o biblo_web (sem credencial) é a sessão humana. Sem proxy-headers: o IP não é forjável.
+  # Pedido cujo par TCP é o biblo_web (sem credencial) é a sessão humana. O uvicorn roda com --no-proxy-headers (api/Dockerfile): o IP não é forjável.
   WEB_PROXY_IP: 172.31.61.10
 
 services:

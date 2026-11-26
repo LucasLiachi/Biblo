@@ -394,5 +394,8 @@ async def test_legacy_routes_answer_403_to_service_tokens_even_with_a_session_he
     h = _bearer(c["token"])
     assert (await client.get("/api/index/status", headers=h)).status_code == 403
     assert (await client.get("/api/settings/llm", headers=h)).status_code == 403
-    assert (await client.get("/api/index/status", headers=h)).status_code == 403  # Bearer não soma com a sessão
+    web = httpx.ASGITransport(app=app, client=(settings.WEB_PROXY_IP, 12345))  # par = biblo_web, com Bearer válido
+    async with httpx.AsyncClient(transport=web, base_url="http://localhost") as w:
+        assert (await w.get("/api/index/status", headers=h)).status_code == 403  # Bearer decide sozinho: nunca vira humano
+        assert (await w.get("/api/v1/clients", headers=h)).status_code == 403
     assert (await client.get("/api/index/status", headers=_bearer(auth.generate_token().token))).status_code == 401

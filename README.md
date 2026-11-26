@@ -95,6 +95,7 @@ configuração salva, o endereço vem de `LLM_BASE_URL`.
 ```bash
 docker compose up -d biblo_postgres biblo_api     # API em 127.0.0.1:2011
 cd web && npm ci && npm run dev                    # Vite em 127.0.0.1:2010 com proxy /api
+# Dev com Vite: a API não vê o biblo_web, então suba-a com WEB_PROXY_IP=127.0.0.1 (só em dev; nunca em produção).
 ```
 
 ### Verificação
@@ -113,8 +114,8 @@ A API não confia em "é localhost". Detalhes em [`.docs/arquitetura.md`](.docs/
 
 | Ameaça | Proteção |
 | :--- | :--- |
-| Site malicioso escrevendo nas bibliotecas (CSRF) | Sem login: a API só trata como humano o pedido que chega pelo `biblo_web` (par TCP, sem `--proxy-headers`; `X-Forwarded-For` forjado é ignorado) ou traz `X-Biblo-Token`; o nginx responde 421 a `Host` desconhecido; escrita exige `application/json`; `Origin` e `Sec-Fetch-Site` verificados |
-| DNS rebinding | `TrustedHostMiddleware` (só `localhost`, `127.0.0.1`, `biblo_api`) |
+| Site malicioso escrevendo nas bibliotecas (CSRF) | Sem login: a API só trata como humano o pedido que chega pelo `biblo_web` (par TCP, uvicorn com `--no-proxy-headers`; `X-Forwarded-For` forjado é ignorado) ou traz `X-Biblo-Token`; o nginx responde 421 a `Host` desconhecido; escrita exige `application/json`; `Origin` e `Sec-Fetch-Site` verificados (`cross-site` é barrado em todos os métodos sob `/api`) |
+| DNS rebinding | Pela 6110, o 421 do nginx a `Host` fora de `localhost`, `127.0.0.1`, `ailab_labframe`; na 6111, o `TrustedHostMiddleware` (`localhost`, `127.0.0.1`, `biblo_api`) |
 | Path traversal | `resolve_safe_path`: resolução canônica, sem `..`, sem symlink, sem caminho absoluto, extensões permitidas |
 | XSS por nota, asset ou resposta da IA | Markdown sem HTML bruto + DOMPurify; SVG servido como anexo; CSP `script-src 'self'` |
 | Exfiltração por prompt injection | Contexto RAG fora do system prompt e escapado; imagens externas bloqueadas no preview e removidas do chat |

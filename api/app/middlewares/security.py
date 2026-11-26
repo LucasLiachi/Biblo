@@ -49,12 +49,13 @@ class SecurityMiddleware(BaseHTTPMiddleware):
     """
 
     async def dispatch(self, request: Request, call_next):  # type: ignore[no-untyped-def]
+        # A autenticação é pelo IP (biblo_web): uma página de outro site não pode usá-la, nem para ler.
+        if request.url.path.startswith("/api") and request.headers.get("sec-fetch-site") == "cross-site":
+            return _reject(status.HTTP_403_FORBIDDEN, "Requisição cross-site bloqueada.")
         if request.method in UNSAFE_METHODS:
             origin = request.headers.get("origin")
             if origin and origin not in settings.ALLOWED_ORIGINS:
                 return _reject(status.HTTP_403_FORBIDDEN, "Origem não autorizada.")
-            if request.headers.get("sec-fetch-site") == "cross-site":
-                return _reject(status.HTTP_403_FORBIDDEN, "Requisição cross-site bloqueada.")
 
             content_type = request.headers.get("content-type", "")
             if request.url.path in MULTIPART_PATHS:

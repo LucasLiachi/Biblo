@@ -2,7 +2,8 @@
 
 Não há login nem cookie. É humano:
 - todo pedido cujo par TCP (``request.client.host``) é o ``biblo_web`` (``WEB_PROXY_IP``, IP fixo na ``biblo_net``).
-  O uvicorn roda sem ``--proxy-headers`` e o nginx não manda ``X-Forwarded-For``: o IP visto é o do par real e
+  O uvicorn roda com ``--no-proxy-headers`` (o padrão dele liga proxy_headers) e o nginx limpa ``X-Forwarded-For``:
+  o IP visto é o do par real e
   ``X-Forwarded-For`` forjado é ignorado;
 - ou quem manda o cabeçalho ``X-Biblo-Token`` com o ``SESSION_TOKEN`` (scripts do humano na 6111). Token do ``.env``
   pode ser curto (mínimo 4, risco aceito em lab local 127.0.0.1): o cabeçalho errado conta no limite por IP.

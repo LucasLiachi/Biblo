@@ -65,7 +65,7 @@ def is_human_session(request: Request) -> bool:
 
 
 def client_ip(request: Request) -> str:
-    """IP do cliente como o uvicorn o vê (sem --proxy-headers: é o par TCP real)."""
+    """IP do cliente como o uvicorn o vê (uvicorn com --no-proxy-headers: é o par TCP real)."""
     return request.client.host if request.client else "desconhecido"
 
 

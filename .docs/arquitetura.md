@@ -21,7 +21,7 @@
 ## API
 
 Rotas sob `/api`. Todas, exceto `/api/health` e `/api/session`, exigem sessão humana: pedido cujo par TCP é o `biblo_web`
-(`WEB_PROXY_IP`, 172.31.61.10, sem `--proxy-headers`) ou o header `X-Biblo-Token` (scripts na 6111, com limite por IP). Não há login nem cookie.
+(`WEB_PROXY_IP`, 172.31.61.10, uvicorn com `--no-proxy-headers`) ou o header `X-Biblo-Token` (scripts na 6111, com limite por IP). Não há login nem cookie.
 
 | Método | Rota | Resposta |
 | :--- | :--- | :--- |

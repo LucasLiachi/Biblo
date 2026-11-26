@@ -229,3 +229,18 @@ describe("App: menu do conhecimento e paleta", () => {
     expect(screen.getByRole("button", { name: /Edição \+ Preview/ }).className).toContain("active");
   });
 });
+
+describe("App: 401 ao gravar (sem tela de login)", () => {
+  it("mostra erro, não pede token e mantém o rascunho no editor", async () => {
+    stub(true, (m, u) => (m === "PATCH" && u.startsWith("/api/v1/notes/") ? jsonRes({ detail: "Sessão inválida." }, 401) : undefined));
+    render(<App />);
+    await openNote();
+    fireEvent.change(screen.getByLabelText("Editor"), { target: { value: "texto novo" } });
+    key({ key: "s", code: "KeyS", ctrlKey: true });
+    await waitFor(() => expect(patches().length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.getByRole("group", { name: "Salvamento da nota" }).textContent).toMatch(/erro|falh|não/i));
+    expect(screen.queryByLabelText("Token de acesso")).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Entrar no Biblo" })).toBeNull();
+    expect((screen.getByLabelText("Editor") as HTMLTextAreaElement).value).toBe("texto novo");
+  });
+});
