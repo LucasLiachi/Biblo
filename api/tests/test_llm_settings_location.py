@@ -26,3 +26,16 @@ def test_save_writes_to_data_with_0600(dirs: tuple[Path, Path]) -> None:
     llm_settings.save(llm_settings.load())
     assert oct((data / "settings.json").stat().st_mode & 0o777) == "0o600"
     assert not (root / ".biblo").exists()
+
+
+def test_api_key_only_comes_from_the_settings_screen(dirs: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Item 15: a chave é preenchida na tela de Configurações; variável de ambiente não é lida."""
+    monkeypatch.setenv("LLM_API_KEY", "do-ambiente")
+    monkeypatch.setenv("LITELLM_API_KEY", "do-ambiente")
+    assert not hasattr(settings, "LLM_API_KEY")
+    assert llm_settings.load().api_key == ""
+    current = llm_settings.load()
+    current.api_key = "da-tela"
+    llm_settings.save(current)
+    assert llm_settings.load().api_key == "da-tela"
+    assert llm_settings.load().public()["has_api_key"] is True

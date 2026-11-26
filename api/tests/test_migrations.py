@@ -417,7 +417,7 @@ async def test_0004_drops_legacy_index_reverts_structure_and_reapplies(connect: 
     await conn.execute("INSERT INTO chunks (note_id, ordinal, start_line, end_line, text) VALUES ($1, 0, 1, 1, 'nota')", note)
     assert await conn.fetchval("SELECT count(*) FROM chunks WHERE document_id IS NOT NULL") == 2
 
-    assert (await migrator.migrate(conn)).applied == [4]
+    assert (await migrator.migrate(conn, migrator.load_migrations()[:4])).applied == [4]
     assert await conn.fetchval("SELECT to_regclass('public.documents')") is None
     assert await conn.fetchval("SELECT to_regclass('public.links')") is None
     assert [r["note_id"] for r in await conn.fetch("SELECT note_id FROM chunks")] == [note]  # o de nota fica
@@ -436,7 +436,25 @@ async def test_0004_drops_legacy_index_reverts_structure_and_reapplies(connect: 
     assert await _versions(conn) == [1, 2, 3]
     assert await _legacy_structure(conn) == after_0003  # estrutura de volta; os dados legados, só pelo backup
     assert await conn.fetchval("SELECT count(*) FROM chunks") == 1
-    assert (await migrator.migrate(conn)).applied == [4]
+    assert (await migrator.migrate(conn, migrator.load_migrations()[:4])).applied == [4]
+
+
+async def _fk_names(conn: asyncpg.Connection) -> set[str]:
+    rows = await conn.fetch("SELECT conname FROM pg_constraint WHERE conrelid = 'biblo.deliveries'::regclass AND contype = 'f'")
+    return {r["conname"] for r in rows}
+
+
+@needs_db
+async def test_0005_delivery_no_longer_pins_note_to_library_and_reverts(connect: Connect) -> None:
+    conn = await connect()
+    await migrator.migrate(conn, migrator.load_migrations()[:4])
+    assert "deliveries_note_same_library" in await _fk_names(conn)
+    assert (await migrator.migrate(conn, migrator.load_migrations()[:5])).applied == [5]
+    names = await _fk_names(conn)
+    assert "deliveries_note_exists" in names and "deliveries_note_same_library" not in names
+    await migrator.rollback(conn, 5)
+    assert "deliveries_note_same_library" in await _fk_names(conn)
+    assert (await migrator.migrate(conn, migrator.load_migrations()[:5])).applied == [5]
 
 
 @needs_db

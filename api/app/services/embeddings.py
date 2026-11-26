@@ -16,7 +16,7 @@ class EmbeddingsClient:
         base_url: str = settings.EMBEDDING_BASE_URL,
         model: str = settings.EMBEDDING_MODEL,
         dim: int = settings.EMBEDDING_DIM,
-        api_key: str = settings.LLM_API_KEY,
+        api_key: str = "",  # a chave vem da tela (llm_settings.apply), nunca do ambiente
     ) -> None:
         self.dim = dim
         self.last_error: str | None = None

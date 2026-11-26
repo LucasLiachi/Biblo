@@ -86,7 +86,7 @@ async def _impact(conn: asyncpg.Connection, note: dict[str, Any], target: asyncp
         "attachments_shared": [a["name"] for a in attachments if a["shared"]],
         # Já existe anexo com esse nome na raiz do destino: renomear faria a nota mostrar a imagem do outro.
         "attachments_conflict": sorted(name_taken),
-        # Entregas do Vegapunk ficam presas à biblioteca de origem (FK deliveries_note_same_library).
+        # Informativo: o registro da entrega guarda a biblioteca onde chegou; não impede o move (0005, KB-D14).
         "deliveries": deliveries,
         "contract_errors": [{"loc": list(e["loc"][1:]), "msg": e["msg"]} for e in errors.items],
         "_attachment_ids": [a["id"] for a in exclusive],
@@ -145,11 +145,6 @@ async def move_to_library(
         errors = FieldErrors()
         errors.items = impact["_contract_items"]
         errors.raise_if_any()
-    if impact["deliveries"]:
-        conflict(
-            "A nota veio de uma entrega do Vegapunk e o registro da entrega fica preso à biblioteca de origem."
-            " Nada foi alterado."
-        )
     if impact["attachments_conflict"]:
         conflict(
             "Já existem anexos com estes nomes na biblioteca de destino: "

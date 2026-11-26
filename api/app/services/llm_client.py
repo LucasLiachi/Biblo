@@ -31,7 +31,7 @@ def embedding_models(models: list[str]) -> list[str]:
 
 
 class LLMGatewayClient:
-    def __init__(self, base_url: str = settings.LLM_BASE_URL, api_key: str = settings.LLM_API_KEY) -> None:
+    def __init__(self, base_url: str = settings.LLM_BASE_URL, api_key: str = "") -> None:
         self.configure(base_url, api_key)
 
     def configure(self, base_url: str, api_key: str) -> None:

@@ -1,7 +1,8 @@
 """Configuração da LLM do chat, editável pela interface.
 
 Fica em `data/settings.json` (pasta do SESSION_TOKEN_FILE), com permissão 0600.
-Valores ausentes no arquivo caem nas variáveis de ambiente (`LLM_BASE_URL`, `LLM_API_KEY`, `EMBEDDING_*`).
+Valores ausentes no arquivo caem nas variáveis de ambiente (`LLM_BASE_URL`, `EMBEDDING_*`). A chave (`api_key`) só vem da
+tela de Configurações: não há variável de ambiente para ela.
 O token nunca sai da API: a leitura informa só se ele está definido.
 """
 
@@ -63,7 +64,7 @@ def load() -> LLMSettings:
     stored = _read_file()
     return LLMSettings(
         base_url=str(stored.get("base_url") or settings.LLM_BASE_URL),
-        api_key=str(stored["api_key"]) if "api_key" in stored else settings.LLM_API_KEY,
+        api_key=str(stored.get("api_key") or ""),  # só da tela, nunca do ambiente
         default_model=str(stored.get("default_model") or ""),
         guide_prompt=str(stored.get("guide_prompt") or ""),
         embedding_provider=str(stored.get("embedding_provider") or _env_embedding_provider()),

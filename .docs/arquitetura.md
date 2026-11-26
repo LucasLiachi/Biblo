@@ -115,8 +115,9 @@ O conhecimento (notas, revisões, anexos) mora no schema `biblo` e é a fonte da
 - **Chat**: system prompt fixo; os trechos vão numa mensagem de usuário separada, em
   `<retrieved_documents><document path heading lines>`, com atributos e texto escapados e limitados a
   `RAG_MAX_CONTEXT_TOKENS × 4` caracteres. O histórico segue depois.
-- **Configuração da LLM** (`services/llm_settings.py`): `bibliotecas/.biblo/settings.json` (pasta oculta, permissão
-  0600) guarda endereço, token, modelo padrão e prompt guia; campos ausentes caem em `LLM_BASE_URL`/`LLM_API_KEY`.
+- **Configuração da LLM** (`services/llm_settings.py`): `data/settings.json` (fora das bibliotecas e do Git, permissão
+  0600) guarda endereço, token, modelo padrão e prompt guia; o token só é preenchido na tela (não há variável de
+  ambiente para ele); endereço ausente cai em `LLM_BASE_URL`.
 - **Prompt guia**: anexado ao system prompt dentro de `<guia>`, depois das regras fixas, que continuam valendo.
 - O stream usa o cliente `openai` no endereço configurado com `metadata: {tags: ["biblo", "rag"], trace_user_id}` e é
   encerrado quando o cliente desconecta.
@@ -145,7 +146,7 @@ O conhecimento (notas, revisões, anexos) mora no schema `biblo` e é a fonte da
 | Variável | Padrão |
 | :--- | :--- |
 | `DB_PASSWORD` | obrigatória; placeholders públicos são recusados |
-| `LLM_BASE_URL` / `LLM_API_KEY` | `http://ailab_litellm:4000/v1` / vazio |
+| `LLM_BASE_URL` | `http://ailab_litellm:4000/v1` (a chave só na tela de Configurações) |
 | `EMBEDDING_PROVIDER` / `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` / `EMBEDDING_DIM` | `ollama` / `http://host.docker.internal:11434` / `nomic-embed-text` / `768` |
 | `MAX_DOCUMENT_MB` / `MAX_CHUNKS_PER_DOC` | 5 / 100 |
 | `RAG_MAX_CONTEXT_TOKENS` | 4000 |

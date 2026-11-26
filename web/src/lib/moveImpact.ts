@@ -8,7 +8,6 @@ export function moveBlocked(impact: MoveImpact): boolean {
   return (
     impact.attachments_shared.length > 0 ||
     impact.attachments_conflict.length > 0 ||
-    impact.deliveries > 0 ||
     impact.contract_errors.length > 0
   );
 }
@@ -25,7 +24,7 @@ export function describeMoveImpact(impact: MoveImpact, library: string): string 
     lines.push(`Impede o move: anexos usados também por outras notas (${list(impact.attachments_shared)}).`);
   if (impact.attachments_conflict.length)
     lines.push(`Impede o move: já existem anexos com estes nomes lá (${list(impact.attachments_conflict)}); renomeie um dos dois.`);
-  if (impact.deliveries > 0) lines.push("Impede o move: a nota veio de uma entrega do Vegapunk e fica na biblioteca de origem.");
+  if (impact.deliveries > 0) lines.push("A nota chegou por uma entrega do Vegapunk; o registro da entrega continua citando a biblioteca de origem.");
   if (impact.contract_errors.length)
     lines.push(`Impede o move: a biblioteca de destino exige o CONTRATO (${list(impact.contract_errors.map((e) => e.msg), 3)}).`);
   return lines.join("\n");
