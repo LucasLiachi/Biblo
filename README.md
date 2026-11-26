@@ -87,7 +87,8 @@ docker compose run --rm -v ./bibliotecas/principal:/importar/principal:ro biblo_
 
 Busca semântica: Ollama no host com `nomic-embed-text`. Enquanto o provedor não responde, a busca é só textual e o
 indexador completa os vetores quando ele volta. Chat: na engrenagem de "Pergunte para o Biblo" configure endereço da API (compatível com OpenAI), token, modelo padrão
-e prompt guia. Sem configuração salva, valem `LLM_BASE_URL`/`LLM_API_KEY` do `.env`.
+e prompt guia. A chave só é preenchida ali (fica em `data/settings.json`, fora do Git), nunca no `.env`. Sem
+configuração salva, o endereço vem de `LLM_BASE_URL`.
 
 ### Desenvolvimento
 

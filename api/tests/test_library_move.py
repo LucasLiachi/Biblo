@@ -153,7 +153,7 @@ async def test_two_exclusive_attachments_with_the_same_name_conflict(env: Env) -
     assert await _state(env) == before
 
 
-async def test_note_from_a_vegapunk_delivery_is_refused(env: Env) -> None:
+async def test_note_from_a_vegapunk_delivery_moves_and_keeps_its_delivery_record(env: Env) -> None:
     dest = await _library(env, "destino")
     res = await env.client.post("/api/v1/clients", json={"name": "vegapunk", "scopes": ["ler", "publicar"]}, headers=JSON)
     vega = {"Authorization": f"Bearer {res.json()['token']}", "Content-Type": "application/json", "Idempotency-Key": "item-1"}
@@ -175,10 +175,13 @@ async def test_note_from_a_vegapunk_delivery_is_refused(env: Env) -> None:
     note = {"id": note_id}
     dry = await _move(env, note, 1, library_id=dest, dry_run=True)
     assert dry.status_code == 200 and dry.json()["impact"]["deliveries"] == 1
-    before = await _state(env)
     res = await _move(env, note, 1, library_id=dest)
-    assert res.status_code == 409 and "entrega" in res.json()["detail"]["message"]
-    assert await _state(env) == before
+    assert res.status_code == 200, res.text
+    assert res.json()["library_id"] == dest and res.json()["impact"]["deliveries"] == 1
+    row = await env.pool.fetchrow(
+        "SELECT library_id::text AS lib, note_id::text AS note FROM biblo.deliveries WHERE note_id = $1::uuid", note_id
+    )
+    assert dict(row) == {"lib": env.lib, "note": note_id}  # o registro é histórico: diz onde a entrega chegou
 
 
 async def test_origin_links_reresolve_to_a_same_slug_note_left_behind(env: Env) -> None:

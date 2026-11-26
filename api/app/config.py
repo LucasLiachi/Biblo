@@ -29,7 +29,7 @@ class Settings(BaseSettings):
 
     # Gateway de chat OpenAI-compatível (LiteLLM do AILab ou Ollama /v1).
     LLM_BASE_URL: str = "http://ailab_litellm:4000/v1"
-    LLM_API_KEY: str = ""
+    # A chave do chat/embeddings não vem do ambiente: só da tela de Configurações (data/settings.json).
     LLM_TIMEOUT_SECONDS: float = 120.0
 
     # Embeddings: ollama | openai (LiteLLM /v1/embeddings) | none (só busca textual).

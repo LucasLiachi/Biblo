@@ -31,7 +31,6 @@ x-api-env: &api-env
   DB_HOST: biblo_postgres
   DB_PORT: 5432
   LLM_BASE_URL: ${LLM_BASE_URL:-${LITELLM_BASE_URL:-http://ailab_litellm:4000/v1}}
-  LLM_API_KEY: ${LLM_API_KEY:-${LITELLM_API_KEY:-}}
   EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-ollama}
   EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-${OLLAMA_BASE_URL:-http://host.docker.internal:11434}}
   EMBEDDING_MODEL: ${EMBEDDING_MODEL:-nomic-embed-text}

@@ -29,7 +29,7 @@ describe("describeMoveImpact", () => {
   it("moveBlocked: só bloqueia o que o servidor recusaria", () => {
     const base = { backlinks_lost: [{ id: "1", title: "x" }], unresolved_after: ["y"], attachments_moved: ["z"], attachments_shared: [], attachments_conflict: [], deliveries: 0, contract_errors: [] };
     expect(moveBlocked(base)).toBe(false);
-    expect(moveBlocked({ ...base, deliveries: 2 })).toBe(true);
+    expect(moveBlocked({ ...base, deliveries: 2 })).toBe(false); // entrega não prende a nota (KB-D14)
     expect(moveBlocked({ ...base, attachments_conflict: ["a"] })).toBe(true);
   });
 
