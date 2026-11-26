@@ -91,8 +91,12 @@ legado é derivado e descartável: se `schema_version` difere de `INDEX_VERSION`
 - **Embeddings** (`embeddings.py`): configurados na tela do Biblo (`chat` = mesmo servidor e token do chat,
   `/embeddings` com `dimensions: 768`; `ollama` = `/api/embed`; `none`) ou, sem configuração salva, por `EMBEDDING_*`.
   Servidor que recusar `dimensions` recebe a chamada sem o campo; `index` ausente na resposta vale a posição na lista.
-  - Falha ou indisponibilidade: o chunk fica sem vetor e um laço de 60 s completa os vetores quando o provedor responde.
-  - Trocar o modelo anula os vetores antigos.
+  - Escritor (`Indexer.embed_pending`, KB-D10): depois de cada lote e de cada reconcile, uma tarefa em segundo plano
+    preenche, em lotes de 32 e fora da transação de indexação, os chunks sem vetor ou com vetor de outro modelo. Só grava
+    se o chunk não mudou no meio do caminho.
+  - Falha ou indisponibilidade: o chunk fica sem vetor, `GET /api/index/status` mostra `embeddings_error` e a próxima
+    tentativa espera 60 s. Trocar a configuração tenta na hora.
+  - Trocar o modelo refaz os vetores do modelo antigo; até lá, a busca vetorial ignora os vetores antigos.
 - **Limites**: documentos acima de `MAX_DOCUMENT_MB` não são indexados nem gravados; no máximo `MAX_CHUNKS_PER_DOC`
   por documento.
 
@@ -101,6 +105,8 @@ legado é derivado e descartável: se `schema_version` difere de `INDEX_VERSION`
 - **Texto**: `plainto_tsquery` com OR entre os termos, ordenado por `ts_rank_cd`.
 - **Vetor**: cosseno (HNSW) só entre chunks do modelo atual.
 - **Fusão**: Reciprocal Rank Fusion (k = 60). Sem embeddings, o modo é `text`.
+- **`GET /api/v1/search`**: `mode=text` (padrão, o de sempre) ou `mode=hybrid` (texto + vetor por nota, RRF). A resposta
+  diz o modo que de fato rodou: sem embeddings, `hybrid` vira `text`. A paleta de comandos pede `hybrid`.
 - **Escopo**: com `library`, texto e vetor só consideram documentos cujo `path` começa por `<biblioteca>/`.
 - **Wikilinks**: `[[alvo]]` resolve só dentro da biblioteca do documento (`link_key` igual a `<biblioteca>/<alvo>` ou
   terminando em `/<alvo>` na mesma biblioteca); backlinks também ficam restritos à biblioteca.
