@@ -233,7 +233,15 @@ class Indexer:
     async def embed_pending(self, max_chunks: int | None = None) -> int:
         """Preenche os vetores que faltam, em lotes, fora de qualquer transação. Devolve quantos gravou."""
         async with self._embed_lock:
-            return await self._embed_pending(max_chunks)
+            done = await self._embed_pending(max_chunks)
+        if self._embed_retry_at and max_chunks is None and self.pool is not None:
+            # Falhou (429, fora do ar): ninguém mais chama sem uma nota nova, então volta sozinho depois do intervalo.
+            self._embed_task = asyncio.create_task(self._embed_later())
+        return done
+
+    async def _embed_later(self) -> int:
+        await asyncio.sleep(max(0.0, self._embed_retry_at - asyncio.get_running_loop().time()))
+        return await self.embed_pending()
 
     async def _embed_pending(self, max_chunks: int | None) -> int:
         if self.pool is None:
@@ -267,6 +275,7 @@ class Indexer:
                 break
             done += len(rows)
             self.state.embeddings_error = None
+            self._embed_retry_at = 0.0
         await self.refresh_counts()
         return done
 
