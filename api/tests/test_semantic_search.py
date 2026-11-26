@@ -104,6 +104,8 @@ async def test_provider_down_keeps_text_search_and_waits_before_retrying(env: En
     assert await ix.embed_pending() == 0 and len(fake.calls) == calls  # dentro do intervalo, nem tenta
     res = await env.client.get("/api/v1/search?q=cachorro", headers=TOKEN)
     assert res.json()["mode"] == "text" and len(res.json()["items"]) == 1
+    assert ix._embed_task is not None and not ix._embed_task.done()  # nova tentativa agendada sozinha
+    ix._embed_task.cancel()
     fake.fail = False
     await ix.embeddings_reconfigured()  # trocar a configuração tenta já
     if ix._embed_task:
@@ -151,3 +153,18 @@ async def test_hybrid_without_embeddings_falls_back_to_text(env: Env, monkeypatc
     assert hybrid == text and text["mode"] == "text" and text["total"] == 1
     monkeypatch.setattr(search_router, "embeddings_client", FakeEmbedder(fail=True))
     assert (await env.client.get("/api/v1/search?q=gato&mode=hybrid", headers=TOKEN)).json() == text
+
+
+async def test_failure_retries_by_itself_after_the_interval(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services import indexer as indexer_mod
+
+    monkeypatch.setattr(indexer_mod, "EMBED_RETRY_SECONDS", 0.05)
+    fake = FakeEmbedder(fail=True)
+    ix = Indexer(env.pool, embedder=fake)  # type: ignore[arg-type]
+    await _seed(env, ix)
+    if ix._embed_task:
+        await ix._embed_task  # falha e agenda a próxima
+    fake.fail = False
+    assert ix._embed_task is not None
+    await ix._embed_task  # a tentativa agendada roda sem nota nova nem reconfiguração
+    assert all(c["has"] for c in await _chunks(env)) and ix.state.embeddings_error is None
