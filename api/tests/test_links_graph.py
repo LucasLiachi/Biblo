@@ -131,7 +131,7 @@ def conn_fixture() -> FakeConn:
                 {"id": B, "library_id": LIB, "title": "B", "area": "HUM", "subarea": None, "tags": []},
             ],
             lg.GRAPH_LINKS_SQL: [{"source_id": A, "target_key": "b", "target_note_id": B}],
-            lg.RESOLVE_SQL: B,
+            lg.SLUG_IN_LIBRARY_SQL: B,
         }
     )
 
@@ -175,8 +175,8 @@ async def test_unknown_note_is_404_on_every_note_route(client: httpx.AsyncClient
 async def test_resolve_passes_library_and_slug(client: httpx.AsyncClient, conn: FakeConn) -> None:
     res = await client.get(f"/api/v1/links/resolve?library_id={LIB}&target=Pasta/Embeddings.md")
     assert res.json() == {"target": "Pasta/Embeddings.md", "note_id": B}
-    assert conn.calls[-1] == (lg.RESOLVE_SQL, (LIB, "embeddings"))
-    conn.data[lg.RESOLVE_SQL] = None
+    assert conn.calls[-1] == (lg.SLUG_IN_LIBRARY_SQL, (LIB, "embeddings", None))
+    conn.data[lg.SLUG_IN_LIBRARY_SQL] = None
     assert (await client.get(f"/api/v1/links/resolve?library_id={LIB}&target=x")).json()["note_id"] is None
 
 

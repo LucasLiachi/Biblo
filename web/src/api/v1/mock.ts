@@ -150,8 +150,16 @@ export function createMockApi(options: MockOptions = {}): MockApi {
 
   function resolve(libraryId: Id, target: string): Note | null {
     const key = target.replace(/\.md$/, "").trim().toLowerCase();
-    const pool = db.notes.filter((n) => n.library_id === libraryId && n.status === "ativa");
-    return pool.find((n) => n.slug.toLowerCase() === key) ?? pool.find((n) => n.title.toLowerCase() === key) ?? null;
+    const inLibrary = (lib: Id, k: string) => {
+      const pool = db.notes.filter((n) => n.library_id === lib && n.status === "ativa");
+      return pool.find((n) => n.slug.toLowerCase() === k) ?? pool.find((n) => n.title.toLowerCase() === k) ?? null;
+    };
+    // Como o servidor: `pasta/nota` resolve pelo último segmento na própria biblioteca.
+    const local = inLibrary(libraryId, key) ?? (key.includes("/") ? inLibrary(libraryId, key.split("/").pop()!) : null);
+    if (local || !key.includes("/")) return local;
+    // Como o servidor: sem destino local, o primeiro segmento como slug de outra biblioteca.
+    const other = db.libraries.find((l) => l.slug === key.split("/")[0] && l.id !== libraryId);
+    return other ? inLibrary(other.id, key.split("/").pop()!) : null;
   }
 
   function outgoing(n: Note) {

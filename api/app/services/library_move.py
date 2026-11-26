@@ -25,7 +25,7 @@ from app.services.notes_shared import (
 from app.services.revisions import add_revision
 
 ATTACHMENT_KEY = r"\.(png|jpe?g|gif|webp|svg|pdf)$"
-# Último segmento da chave do link, como o indexador e o `RESOLVE_SQL` resolvem (`pasta/nota` → `nota`).
+# Último segmento da chave do link, como `links_graph.resolve_key` resolve localmente (`pasta/nota` → `nota`).
 LAST_SEGMENT = "lower(regexp_replace(l.target_key, '^.*/', ''))"
 
 

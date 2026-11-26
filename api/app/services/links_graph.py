@@ -1,7 +1,9 @@
 """Links, backlinks, resolução de wikilinks, grafo e tags das notas do banco (KB-T10a).
 
 Lê `biblo.notes`, `biblo.note_links` e `biblo.note_tags` (alimentadas pelo indexador do KB-T06). Formas do cliente
-`web/src/api/v1`. Wikilinks resolvem só dentro da biblioteca da nota; alvo arquivado não é alvo.
+`web/src/api/v1`. Wikilinks resolvem primeiro na biblioteca da nota e, sem destino lá, em outra biblioteca quando o
+primeiro segmento é o slug dela (`[[leituras/kafka]]`, spec FEAT_BIBLO_WIKILINK_ENTRE_BIBLIOTECAS); alvo arquivado não é
+alvo.
 """
 
 import re
@@ -42,11 +44,6 @@ MENTIONS_SQL = f"""
 SELECT {REF_COLUMNS}, n.body FROM biblo.notes n
 WHERE n.library_id = $1::uuid AND n.status = 'ativa' AND n.id <> $2::uuid AND position(lower($3::text) in lower(n.body)) > 0
 ORDER BY n.title, n.id
-"""
-
-RESOLVE_SQL = """
-SELECT n.id::text FROM biblo.notes n
-WHERE n.library_id = $1::uuid AND n.status = 'ativa' AND lower(n.slug) = $2 ORDER BY n.created_at, n.id LIMIT 1
 """
 
 GRAPH_NOTES_SQL = """
@@ -144,12 +141,30 @@ async def backlinks(conn: asyncpg.Connection, note: Mapping[str, Any]) -> dict[s
     return {"backlinks": list(linked.values()), "mentions": mentions}
 
 
-async def resolve(conn: asyncpg.Connection, library_id: str, target: str) -> str | None:
-    key = normalize_link_target(target)
+SLUG_IN_LIBRARY_SQL = """
+SELECT n.id::text FROM biblo.notes n
+WHERE n.library_id = $1::uuid AND n.status = 'ativa' AND lower(n.slug) = $2 AND ($3::uuid IS NULL OR n.id <> $3::uuid)
+ORDER BY n.created_at, n.id LIMIT 1
+"""
+
+
+async def resolve_key(conn: asyncpg.Connection, library_id: str, key: str, exclude_id: str | None = None) -> str | None:
+    """Regra única de resolução (indexador e `resolve`): o último segmento entre os slugs da própria biblioteca; sem
+    destino lá e com `/`, o primeiro segmento como slug de biblioteca e o último entre os slugs dela. O local ganha, então
+    nenhum link que já resolvia muda de destino."""
     if not key:
         return None
-    found = await conn.fetchval(RESOLVE_SQL, library_id, key.rsplit("/", 1)[-1])
+    slug = key.rsplit("/", 1)[-1]
+    found = await conn.fetchval(SLUG_IN_LIBRARY_SQL, library_id, slug, exclude_id)
+    if found is None and "/" in key:
+        other = await conn.fetchval("SELECT id::text FROM biblo.libraries WHERE slug = $1", key.split("/", 1)[0])
+        if other is not None and other != library_id:
+            found = await conn.fetchval(SLUG_IN_LIBRARY_SQL, other, slug, exclude_id)
     return None if found is None else str(found)
+
+
+async def resolve(conn: asyncpg.Connection, library_id: str, target: str) -> str | None:
+    return await resolve_key(conn, library_id, normalize_link_target(target))
 
 
 def build_graph(

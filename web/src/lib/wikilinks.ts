@@ -191,6 +191,17 @@ export function createV1LinkResolver(api: ApiV1, libraryId: string): LinkResolve
     resolve,
     peek: (target) => known.get(norm(target)),
     async suggest(query) {
+      // `outra-biblioteca/...`: sugere as notas dela com o prefixo (o servidor resolve o link pela mesma regra).
+      const slash = query.indexOf("/");
+      if (slash > 0) {
+        const prefix = query.slice(0, slash).trim().toLowerCase();
+        const other = (await api.libraries.list()).find((l) => l.slug === prefix && l.id !== libraryId);
+        if (other) {
+          const rest = query.slice(slash + 1).trim();
+          const page = await api.notes.list({ library_id: other.id, q: rest || undefined, limit: 20 });
+          return page.items.map((n) => ({ key: `${other.slug}/${n.slug}`, title: `${n.title} (${other.name || other.slug})` }));
+        }
+      }
       const page = await api.notes.list({ library_id: libraryId, q: query.trim() || undefined, limit: 20 });
       const out: LinkSuggestion[] = [];
       for (const n of page.items) {
