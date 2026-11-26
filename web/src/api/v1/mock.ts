@@ -738,7 +738,11 @@ export function createMockApi(options: MockOptions = {}): MockApi {
           (!params.get("area") || n.area === params.get("area")) &&
           (!params.get("tag") || n.tags.includes(params.get("tag")!)),
       );
-      return json(graphOf(included, null, null));
+      const limit = Number(params.get("limit") ?? 2000);
+      // Igual ao servidor (D7): acima de `limit`, ficam as mais ligadas (links de entrada + de saída).
+      const degree = (n: Note) => backlinksOf(n).length + parseWikilinks(n.body).length;
+      const kept = included.length > limit ? [...included].sort((a, b) => degree(b) - degree(a)).slice(0, limit) : included;
+      return json({ ...graphOf(kept, null, null), total_notes: included.length, truncated: included.length > kept.length });
     }
 
     // tags, busca, taxonomia, entregas

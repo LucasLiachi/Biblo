@@ -55,10 +55,11 @@ async def graph_global(
     library_id: UUID | None = None,
     area: str | None = Query(None, max_length=10),
     tag: str | None = Query(None, max_length=100),
+    limit: int = Query(lg.GRAPH_DEFAULT_LIMIT, ge=1, le=lg.GRAPH_MAX_LIMIT),
     pool: asyncpg.Pool = Depends(get_pool),
 ) -> dict[str, Any]:
     async with pool.acquire() as conn:
-        return await lg.global_graph(conn, str(library_id) if library_id else None, area, tag)
+        return await lg.global_graph(conn, str(library_id) if library_id else None, area, tag, limit)
 
 
 @router.get("/tags")

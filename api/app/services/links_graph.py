@@ -43,21 +43,42 @@ ORDER BY n.title, n.id
 MENTIONS_SQL = f"""
 SELECT {REF_COLUMNS}, n.body FROM biblo.notes n
 WHERE n.library_id = $1::uuid AND n.status = 'ativa' AND n.id <> $2::uuid AND position(lower($3::text) in lower(n.body)) > 0
-ORDER BY n.title, n.id
+ORDER BY n.title, n.id LIMIT 200
 """
 
-GRAPH_NOTES_SQL = """
-SELECT n.id::text AS id, n.library_id::text AS library_id, n.title, n.area, n.subarea,
-       COALESCE((SELECT array_agg(t.name ORDER BY t.name) FROM biblo.note_tags nt JOIN biblo.tags t ON t.id = nt.tag_id
-                 WHERE nt.note_id = n.id), '{}') AS tags
-FROM biblo.notes n WHERE n.status = 'ativa' AND ($1::uuid IS NULL OR n.library_id = $1::uuid) ORDER BY n.title, n.id
+# Grafo (D7): nada carrega a biblioteca inteira. O global filtra no banco e corta nas `limit` notas mais ligadas; o
+# local anda salto a salto a partir da nota central (e atravessa bibliotecas, como os wikilinks do item 9).
+GRAPH_COLUMNS = """
+n.id::text AS id, n.library_id::text AS library_id, n.title, n.area, n.subarea,
+COALESCE((SELECT array_agg(t.name ORDER BY t.name) FROM biblo.note_tags nt JOIN biblo.tags t ON t.id = nt.tag_id
+          WHERE nt.note_id = n.id), '{}') AS tags
 """
-
+GRAPH_FILTER = """n.status = 'ativa' AND ($1::uuid IS NULL OR n.library_id = $1::uuid) AND ($2::text IS NULL OR n.area = $2)
+  AND ($3::text IS NULL OR EXISTS (SELECT 1 FROM biblo.note_tags nt JOIN biblo.tags t ON t.id = nt.tag_id
+                                   WHERE nt.note_id = n.id AND t.name = $3))"""
+GRAPH_COUNT_SQL = f"SELECT count(*) FROM biblo.notes n WHERE {GRAPH_FILTER}"
+GRAPH_NOTES_SQL = f"""
+SELECT {GRAPH_COLUMNS} FROM biblo.notes n WHERE {GRAPH_FILTER}
+ORDER BY (SELECT count(*) FROM biblo.note_links l WHERE l.source_note_id = n.id)
+       + (SELECT count(*) FROM biblo.note_links l WHERE l.target_note_id = n.id) DESC, n.title, n.id
+LIMIT $4
+"""
+GRAPH_NOTES_BY_ID_SQL = f"""
+SELECT {GRAPH_COLUMNS} FROM biblo.notes n WHERE n.status = 'ativa' AND n.id = ANY($1::uuid[]) ORDER BY n.title, n.id
+"""
 GRAPH_LINKS_SQL = """
 SELECT l.source_note_id::text AS source_id, l.target_key, l.target_note_id::text AS target_note_id
-FROM biblo.note_links l JOIN biblo.notes n ON n.id = l.source_note_id
-WHERE n.status = 'ativa' AND ($1::uuid IS NULL OR n.library_id = $1::uuid) ORDER BY l.source_note_id, l.target_key
+FROM biblo.note_links l WHERE l.source_note_id = ANY($1::uuid[]) ORDER BY l.source_note_id, l.target_key
 """
+NEIGHBORS_SQL = """
+SELECT l.source_note_id::text AS source_id, l.target_note_id::text AS target_id
+FROM biblo.note_links l
+JOIN biblo.notes s ON s.id = l.source_note_id AND s.status = 'ativa'
+JOIN biblo.notes t ON t.id = l.target_note_id AND t.status = 'ativa'
+WHERE l.source_note_id = ANY($1::uuid[]) OR l.target_note_id = ANY($1::uuid[])
+"""
+GRAPH_DEFAULT_LIMIT = 2000
+GRAPH_MAX_LIMIT = 10000
 
 TAGS_SQL = """
 SELECT t.name, count(*)::int AS count FROM biblo.tags t
@@ -248,23 +269,37 @@ def build_graph(
     return {"center": f"note:{center}" if center else None, "depth": depth, "nodes": list(nodes.values()), "edges": edges}
 
 
-async def _load_graph(conn: asyncpg.Connection, library_id: str | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    notes = [dict(r) for r in await conn.fetch(GRAPH_NOTES_SQL, library_id)]
-    links = [dict(r) for r in await conn.fetch(GRAPH_LINKS_SQL, library_id)]
-    return notes, links
-
-
 async def local_graph(conn: asyncpg.Connection, note: Mapping[str, Any], depth: int) -> dict[str, Any]:
-    notes, links = await _load_graph(conn, note["library_id"])
+    """Só as notas a até `depth` saltos da central (saída e entrada), buscadas salto a salto."""
+    reached = {note["id"]}
+    frontier = {note["id"]}
+    for _ in range(depth):
+        if not frontier:
+            break
+        found: set[str] = set()
+        for r in await conn.fetch(NEIGHBORS_SQL, sorted(frontier)):
+            found.update((r["source_id"], r["target_id"]))
+        frontier = found - reached
+        reached |= found
+    ids = sorted(reached)
+    notes = [dict(r) for r in await conn.fetch(GRAPH_NOTES_BY_ID_SQL, ids)]
+    links = [dict(r) for r in await conn.fetch(GRAPH_LINKS_SQL, ids)]
     return build_graph(notes, links, center=note["id"], depth=depth)
 
 
 async def global_graph(
-    conn: asyncpg.Connection, library_id: str | None = None, area: str | None = None, tag: str | None = None
+    conn: asyncpg.Connection,
+    library_id: str | None = None,
+    area: str | None = None,
+    tag: str | None = None,
+    limit: int = GRAPH_DEFAULT_LIMIT,
 ) -> dict[str, Any]:
-    notes, links = await _load_graph(conn, library_id)
-    notes = [n for n in notes if (not area or n["area"] == area) and (not tag or tag in n["tags"])]
-    return build_graph(notes, links)
+    """Notas filtradas no banco; acima de `limit`, ficam as mais ligadas e `truncated` avisa."""
+    total = int(await conn.fetchval(GRAPH_COUNT_SQL, library_id, area, tag) or 0)
+    notes = [dict(r) for r in await conn.fetch(GRAPH_NOTES_SQL, library_id, area, tag, limit)]
+    notes.sort(key=lambda n: (n["title"], n["id"]))
+    links = [dict(r) for r in await conn.fetch(GRAPH_LINKS_SQL, [n["id"] for n in notes])]
+    return {**build_graph(notes, links), "total_notes": total, "truncated": total > len(notes)}
 
 
 async def tag_counts(conn: asyncpg.Connection, library_id: str | None = None) -> list[dict[str, Any]]:

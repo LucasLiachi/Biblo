@@ -130,7 +130,13 @@ def conn_fixture() -> FakeConn:
                 {"id": A, "library_id": LIB, "title": "Attention", "area": "TEC", "subarea": "IA", "tags": ["ia"]},
                 {"id": B, "library_id": LIB, "title": "B", "area": "HUM", "subarea": None, "tags": []},
             ],
+            lg.GRAPH_NOTES_BY_ID_SQL: [
+                {"id": A, "library_id": LIB, "title": "Attention", "area": "TEC", "subarea": "IA", "tags": ["ia"]},
+                {"id": B, "library_id": LIB, "title": "B", "area": "HUM", "subarea": None, "tags": []},
+            ],
             lg.GRAPH_LINKS_SQL: [{"source_id": A, "target_key": "b", "target_note_id": B}],
+            lg.GRAPH_COUNT_SQL: 2,
+            lg.NEIGHBORS_SQL: [{"source_id": A, "target_id": B}],
             lg.SLUG_IN_LIBRARY_SQL: B,
         }
     )
@@ -180,15 +186,18 @@ async def test_resolve_passes_library_and_slug(client: httpx.AsyncClient, conn: 
     assert (await client.get(f"/api/v1/links/resolve?library_id={LIB}&target=x")).json()["note_id"] is None
 
 
-async def test_local_and_global_graph(client: httpx.AsyncClient) -> None:
+async def test_local_and_global_graph(client: httpx.AsyncClient, conn: FakeConn) -> None:
     local = (await client.get(f"/api/v1/graph/local?note_id={A}&depth=1")).json()
     assert local["center"] == f"note:{A}" and len(local["edges"]) == 1
     assert (await client.get(f"/api/v1/graph/local?note_id={A}&depth=3")).status_code == 422
     whole = (await client.get("/api/v1/graph")).json()
     assert whole["center"] is None and len(whole["nodes"]) == 2
-    only_tag = (await client.get("/api/v1/graph?tag=ia")).json()
-    assert [n["note_id"] for n in only_tag["nodes"]] == [A]
-    assert [n["note_id"] for n in (await client.get("/api/v1/graph?area=HUM")).json()["nodes"]] == [B]
+    assert whole["total_notes"] == 2 and whole["truncated"] is False
+    # área, tag e limite vão para o banco (D7): a rota passa os filtros, não filtra em memória
+    await client.get("/api/v1/graph?tag=ia&area=HUM&limit=5")
+    assert [c for c in conn.calls if c[0] == lg.GRAPH_NOTES_SQL][-1][1] == (None, "HUM", "ia", 5)
+    assert (await client.get("/api/v1/graph?limit=0")).status_code == 422
+    assert (await client.get(f"/api/v1/graph?limit={lg.GRAPH_MAX_LIMIT + 1}")).status_code == 422
 
 
 async def test_tags(client: httpx.AsyncClient) -> None:

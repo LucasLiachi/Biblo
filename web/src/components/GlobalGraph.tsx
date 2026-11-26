@@ -53,6 +53,7 @@ export function GlobalGraph({ api, initialLibraryId = "", onOpenNote }: GlobalGr
         library_id: libraryId || undefined,
         area: area || undefined,
         tag: tag || undefined,
+        limit: MAX_GRAPH_NODES,
       })
       .then((res) => {
         if (!active) return;
@@ -71,7 +72,8 @@ export function GlobalGraph({ api, initialLibraryId = "", onOpenNote }: GlobalGr
   }, [api, libraryId, area, tag]);
 
   const visibleNodes = useMemo(() => graph.nodes.slice(0, MAX_GRAPH_NODES), [graph.nodes]);
-  const truncated = graph.nodes.length > MAX_GRAPH_NODES;
+  const truncated = Boolean(graph.truncated) || graph.nodes.length > MAX_GRAPH_NODES;
+  const totalNotes = graph.total_notes ?? graph.nodes.length;
 
   const positionedNodes = useMemo(() => {
     const count = visibleNodes.length;
@@ -208,7 +210,7 @@ export function GlobalGraph({ api, initialLibraryId = "", onOpenNote }: GlobalGr
 
       {truncated && (
         <div role="status" style={{ fontSize: "0.82rem", color: "var(--status-warning)" }}>
-          Mostrando {MAX_GRAPH_NODES} de {graph.nodes.length} nós. Use os filtros para refinar.
+          Mostrando as {Math.min(MAX_GRAPH_NODES, visibleNodes.length)} notas mais ligadas de {totalNotes}. Use os filtros para refinar.
         </div>
       )}
 
