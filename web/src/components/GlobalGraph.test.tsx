@@ -126,6 +126,28 @@ describe("ED-T09 — correções da revisão", () => {
     expect(screen.getByRole("status").textContent).toContain("Mostrando");
   });
 
+  it("pede ao servidor só as notas mais ligadas e avisa o corte do servidor (D7)", async () => {
+    const { MAX_GRAPH_NODES } = await import("./GlobalGraph");
+    const global = vi.fn(async () => ({
+      nodes: [{ id: "note:a", title: "A", note_id: "a", unresolved: false, area: null }],
+      edges: [],
+      center: null,
+      depth: null,
+      total_notes: 4000,
+      truncated: true,
+    }));
+    const api = {
+      libraries: { list: async () => [] },
+      taxonomy: { get: async () => ({ areas: [] }) },
+      tags: { list: async () => [] },
+      graph: { global },
+    } as never;
+    render(<GlobalGraph api={api} />);
+    await screen.findByRole("list", { name: /nós do grafo global/i });
+    expect(global).toHaveBeenCalledWith(expect.objectContaining({ limit: MAX_GRAPH_NODES }));
+    expect(screen.getByRole("status").textContent).toContain("de 4000");
+  });
+
   it("AttachmentsView recusa upload acima de 50 MB e mostra erro de falha no upload", async () => {
     const upload = vi.fn().mockRejectedValue(new Error("falhou"));
     const api = { attachments: { list: async () => [], upload, url: (id: string) => `/a/${id}` } } as never;

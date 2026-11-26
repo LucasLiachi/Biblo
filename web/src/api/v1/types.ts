@@ -337,12 +337,18 @@ export interface GraphV1 {
   depth: number | null;
   nodes: GraphNodeV1[];
   edges: GraphEdgeV1[];
+  /** Grafo global: notas que casam com os filtros, antes do corte por `limit` (D7). */
+  total_notes?: number;
+  /** Grafo global: o servidor cortou nas `limit` notas mais ligadas. */
+  truncated?: boolean;
 }
 
 export interface GlobalGraphQuery {
   library_id?: Id;
   area?: string;
   tag?: string;
+  /** Máximo de notas (as mais ligadas); padrão do servidor 2000. */
+  limit?: number;
 }
 
 // --- Busca -------------------------------------------------------------------------------
