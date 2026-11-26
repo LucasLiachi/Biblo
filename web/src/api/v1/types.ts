@@ -267,6 +267,9 @@ export interface AttachmentQuery {
   library_id?: Id;
   q?: string;
   note_id?: Id;
+  /** Página (padrão do servidor 500, máximo 2000), mais novos primeiro. */
+  limit?: number;
+  offset?: number;
 }
 
 export interface TagCount {

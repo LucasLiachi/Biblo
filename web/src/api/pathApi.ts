@@ -27,6 +27,9 @@ function wrap(err: unknown): never {
   throw err;
 }
 
+/** Página da listagem de anexos ao montar a árvore (a API aceita até 2000). */
+const ATTACHMENT_PAGE = 1000;
+
 export function createPathApi(v1: ApiV1, base = "/api/v1") {
   const libs = new Map<string, Library>(); // slug -> biblioteca
   const folderIds = new Map<string, string>(); // caminho -> id da pasta
@@ -85,9 +88,14 @@ export function createPathApi(v1: ApiV1, base = "/api/v1") {
         indexTree(lib, t, out);
         const folderPaths = new Map([...folderIds].map(([path, id]) => [id, path]));
         try {
-          for (const a of await v1.attachments.list({ library_id: lib.id })) {
-            const dir = (a.folder_id && folderPaths.get(a.folder_id)) || lib.slug;
-            rememberAttachment(`${dir}/${a.name}`, lib.slug, a.name, a.id);
+          // Pagina: com mais de uma página de anexos, os antigos também precisam resolver na prévia.
+          for (let offset = 0; ; offset += ATTACHMENT_PAGE) {
+            const page = await v1.attachments.list({ library_id: lib.id, limit: ATTACHMENT_PAGE, offset });
+            for (const a of page) {
+              const dir = (a.folder_id && folderPaths.get(a.folder_id)) || lib.slug;
+              rememberAttachment(`${dir}/${a.name}`, lib.slug, a.name, a.id);
+            }
+            if (page.length < ATTACHMENT_PAGE) break;
           }
         } catch {
           /* anexos são opcionais para a árvore */

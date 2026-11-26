@@ -452,3 +452,18 @@ async def test_contract_with_vegapunk_client_payload(env: Env, vega: dict[str, s
         headers=_idem(vega, "vp-3"),
     )
     assert stale.status_code == 409 and stale.json()["detail"]["current"]["number"] == 2
+
+
+async def test_attachment_list_pages_with_limit_and_offset(env: Env) -> None:
+    """Acervo real com mais de 500 anexos: a listagem pagina (padrão 500, como antes; até 2000)."""
+    names = [f"pg-{i}.bin" for i in range(5)]
+    for n in names:
+        assert (await _upload(env, n.encode(), n)).status_code == 201
+    url = f"/api/v1/attachments?library_id={env.lib}"
+    whole = [a["name"] for a in (await env.client.get(url, headers=TOKEN)).json()]
+    assert sorted(whole) == sorted(names)
+    pages = []
+    for offset in range(0, 5, 2):
+        pages += [a["name"] for a in (await env.client.get(f"{url}&limit=2&offset={offset}", headers=TOKEN)).json()]
+    assert pages == whole  # mesma ordem, sem repetir nem pular
+    assert (await env.client.get(f"{url}&limit=2001", headers=TOKEN)).status_code == 422
