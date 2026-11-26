@@ -18,6 +18,7 @@ import { HealthView } from "./health";
 import { HistoryPanel } from "./history";
 import { NewNoteDialog } from "./new-note";
 import { PropertiesPanel } from "./properties";
+import { TrashView } from "./trash";
 
 export type KnowledgeTool =
   | "history"
@@ -29,6 +30,7 @@ export type KnowledgeTool =
   | "tags"
   | "attachments"
   | "health"
+  | "trash"
   | "quick-switcher"
   | "quick-switcher-second"
   | "rename";
@@ -36,7 +38,7 @@ export type KnowledgeTool =
 /** Ferramentas que atuam sobre a nota aberta. */
 export const NOTE_TOOLS: readonly KnowledgeTool[] = ["history", "backlinks", "properties", "rename"];
 /** Ferramentas que precisam de uma biblioteca. */
-export const LIBRARY_TOOLS: readonly KnowledgeTool[] = ["new-note", "deliveries", "graph", "tags", "attachments", "health", "quick-switcher", "quick-switcher-second"];
+export const LIBRARY_TOOLS: readonly KnowledgeTool[] = ["new-note", "deliveries", "graph", "tags", "attachments", "health", "trash", "quick-switcher", "quick-switcher-second"];
 
 export const TOOL_TITLES: Record<KnowledgeTool, string> = {
   history: "Histórico da nota",
@@ -48,6 +50,7 @@ export const TOOL_TITLES: Record<KnowledgeTool, string> = {
   tags: "Tags",
   attachments: "Anexos",
   health: "Saúde do conhecimento",
+  trash: "Lixeira",
   "quick-switcher": "Quick Switcher",
   "quick-switcher-second": "Quick Switcher",
   rename: "Renomear e Mover",
@@ -72,6 +75,8 @@ export interface KnowledgeToolsProps {
   onSelectTag?: (tag: string) => void;
   /** Título inicial do diálogo "Adicionar nota" (nome do link clicado). */
   newNoteTitle?: string;
+  /** Biblioteca escolhida no menu da árvore (Lixeira de outra biblioteca); senão vale `libraryId`. */
+  toolLibraryId?: Id | null;
 }
 
 function Frame({ tool, onClose, notice, children }: { tool: KnowledgeTool; onClose: () => void; notice: string | null; children: ReactNode }) {
@@ -95,7 +100,8 @@ function Frame({ tool, onClose, notice, children }: { tool: KnowledgeTool; onClo
 const CONFLICT_NOTICE = "A nota mudou no servidor. Feche, deixe o editor recarregar e tente de novo.";
 
 export function KnowledgeTools(props: KnowledgeToolsProps) {
-  const { tool, api, note, libraryId, onClose } = props;
+  const { tool, api, note, onClose } = props;
+  const libraryId = props.toolLibraryId ?? props.libraryId;
   const [notice, setNotice] = useState<string | null>(null);
   const onConflict = (_e: ConflictError) => setNotice(CONFLICT_NOTICE);
   const open = (id: Id) => {
@@ -181,6 +187,7 @@ export function KnowledgeTools(props: KnowledgeToolsProps) {
       {tool === "tags" && libraryId && <TagsPanel api={api} libraryId={libraryId} onOpenNote={open} onSelectTag={props.onSelectTag} />}
       {tool === "attachments" && libraryId && <AttachmentsView api={api} libraryId={libraryId} onOpenNote={open} />}
       {tool === "health" && libraryId && <HealthView api={api} initialLibraryId={libraryId} onOpenNote={open} />}
+      {tool === "trash" && libraryId && <TrashView api={api} initialLibraryId={libraryId} onOpenNote={open} onRestored={props.onTreeChanged} />}
     </Frame>
   );
 }

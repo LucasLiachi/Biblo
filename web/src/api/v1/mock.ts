@@ -605,6 +605,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       checkIfMatch(n, headers);
       checkActive(n);
       n.status = "arquivada";
+      n.archived_at = new Date().toISOString();
       addRevision(n, "humano", "manual", { message: "Nota arquivada" });
       return json(n);
     }
@@ -648,6 +649,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       checkIfMatch(n, headers);
       if (n.status !== "arquivada") fail(409, { message: "A nota não está arquivada.", current: currentRevision(n) });
       n.status = "ativa";
+      n.archived_at = null;
       addRevision(n, "humano", "manual", { message: "Nota desarquivada" });
       return json(n);
     }
