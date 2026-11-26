@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { createApiV1, createSessionClient, NEEDS_LOGIN_EVENT, TooManyRequestsError } from "./client";
+import { createApiV1, createSessionClient } from "./client";
 import * as v1 from "./index";
 import {
   ApiV1Error,
@@ -22,15 +22,12 @@ interface Call {
   signal?: AbortSignal | null;
 }
 
-const sessionOk = () => jsonRes({ authenticated: true });
-
-/** fetch falso que grava as chamadas e responde com a fila de respostas (a sessão diz `authenticated: true` sempre). */
+/** fetch falso que grava as chamadas e responde com a fila de respostas . */
 function recorder(...responses: Array<Response | (() => Response)>) {
   const calls: Call[] = [];
   const queue = [...responses];
   const fetchFn = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const url = String(input);
-    if (url === "/api/session") return sessionOk();
     calls.push({
       url,
       method: init.method ?? "GET",
@@ -63,21 +60,15 @@ const REV: NoteRevision = {
 };
 
 describe("transporte", () => {
-  it("confere a sessão (GET /api/session) uma vez só", async () => {
-    let sessions = 0;
-    const fetchFn = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
-      if (String(input) === "/api/session") {
-        sessions++;
-        expect(init.method ?? "GET").toBe("GET");
-        expect(init.credentials).toBe("same-origin");
-        return sessionOk();
-      }
+  it("não consulta /api/session antes das chamadas: vai direto na rota", async () => {
+    const urls: string[] = [];
+    const fetchFn = (async (input: RequestInfo | URL) => {
+      urls.push(String(input));
       return jsonRes([]);
     }) as typeof fetch;
     const api = createApiV1({ fetch: fetchFn });
     await api.libraries.list();
-    await api.taxonomy.get();
-    expect(sessions).toBe(1);
+    expect(urls).toEqual(["/api/v1/libraries"]);
   });
 
   it("usa a base configurada", async () => {
@@ -85,32 +76,6 @@ describe("transporte", () => {
     await createApiV1({ fetch: r.fetch, baseUrl: "http://127.0.0.1:6111/api/v1" }).libraries.list();
     expect(r.calls[0].url).toBe("http://127.0.0.1:6111/api/v1/libraries");
     expect(r.calls[0].credentials).toBe("same-origin");
-  });
-
-  it("reset() esquece a sessão conferida: a próxima chamada confere de novo (logout)", async () => {
-    let sessions = 0;
-    const fetchFn = (async (input: RequestInfo | URL) => {
-      if (String(input) === "/api/session") {
-        sessions++;
-        return sessionOk();
-      }
-      return jsonRes([]);
-    }) as typeof fetch;
-    const api = createApiV1({ fetch: fetchFn });
-    await api.libraries.list();
-    api.reset();
-    await api.libraries.list();
-    expect(sessions).toBe(2);
-  });
-
-  it("sem sessão (session: null) não chama /api/session", async () => {
-    const urls: string[] = [];
-    const fetchFn = (async (input: RequestInfo | URL) => {
-      urls.push(String(input));
-      return jsonRes([]);
-    }) as typeof fetch;
-    await createApiV1({ fetch: fetchFn, sessionUrl: null }).libraries.list();
-    expect(urls).toEqual(["/api/v1/libraries"]);
   });
 });
 
@@ -421,72 +386,18 @@ describe("erros tipados", () => {
     expect(err.message).toBe("Slug fora do padrão.");
   });
 
-  it("401 depois do login sinaliza needsLogin e não tenta abrir a sessão de novo", async () => {
-    let sessions = 0;
-    let calls = 0;
-    const fetchFn = (async (input: RequestInfo | URL) => {
-      if (String(input) === "/api/session") {
-        sessions++;
-        return sessionOk();
-      }
-      calls++;
-      return jsonRes({ detail: "Sessão inválida." }, 401);
-    }) as typeof fetch;
-    const onNeedsLogin = vi.fn();
-    const api = createApiV1({ fetch: fetchFn, onNeedsLogin });
-    const err = await api.libraries.list().catch((e) => e);
+  it("401 vira UnauthorizedError (sem evento de login)", async () => {
+    const r = recorder(jsonRes({ detail: "Sessão inválida." }, 401));
+    const err = await createApiV1({ fetch: r.fetch }).libraries.list().catch((e) => e);
     expect(err).toBeInstanceOf(UnauthorizedError);
     expect(err.status).toBe(401);
-    expect(calls).toBe(1);
-    expect(sessions).toBe(1);
-    expect(onNeedsLogin).toHaveBeenCalledTimes(1);
-    // depois do 401 a sessão é conferida de novo na próxima chamada
-    await api.libraries.list().catch(() => undefined);
-    expect(sessions).toBe(2);
   });
 
-  it("sessão não autenticada: sinaliza needsLogin sem chamar a rota", async () => {
-    const urls: string[] = [];
-    const fetchFn = (async (input: RequestInfo | URL) => {
-      urls.push(String(input));
-      if (String(input) === "/api/session") return jsonRes({ authenticated: false });
-      return jsonRes([]);
-    }) as typeof fetch;
-    const onNeedsLogin = vi.fn();
-    const err = await createApiV1({ fetch: fetchFn, onNeedsLogin }).libraries.list().catch((e) => e);
-    expect(err).toBeInstanceOf(UnauthorizedError);
-    expect(urls).toEqual(["/api/session"]);
-    expect(onNeedsLogin).toHaveBeenCalledTimes(1);
-  });
-
-  it("sem onNeedsLogin, dispara o evento global biblo:needs-login", async () => {
-    const fetchFn = (async () => jsonRes({ authenticated: false })) as typeof fetch;
-    const listener = vi.fn();
-    window.addEventListener(NEEDS_LOGIN_EVENT, listener);
-    try {
-      await createApiV1({ fetch: fetchFn }).libraries.list().catch(() => undefined);
-    } finally {
-      window.removeEventListener(NEEDS_LOGIN_EVENT, listener);
-    }
-    expect(NEEDS_LOGIN_EVENT).toBe("biblo:needs-login");
-    expect(listener).toHaveBeenCalledTimes(1);
-  });
-
-  it("cliente com token (sessionUrl: null): 401 não sinaliza needsLogin", async () => {
-    const onNeedsLogin = vi.fn();
-    const fetchFn = (async () => jsonRes({ detail: "Token revogado." }, 401)) as typeof fetch;
-    const err = await createApiV1({ fetch: fetchFn, sessionUrl: null, onNeedsLogin }).libraries.list().catch((e) => e);
-    expect(err).toBeInstanceOf(UnauthorizedError);
-    expect(onNeedsLogin).not.toHaveBeenCalled();
-  });
-
-  it("falha ao conferir a sessão (API fora) vira ApiV1Error e não pede login", async () => {
-    const onNeedsLogin = vi.fn();
+  it("502 vira ApiV1Error", async () => {
     const fetchFn = (async () => new Response("bad gateway", { status: 502 })) as typeof fetch;
-    const err = await createApiV1({ fetch: fetchFn, onNeedsLogin }).libraries.list().catch((e) => e);
+    const err = await createApiV1({ fetch: fetchFn }).libraries.list().catch((e) => e);
     expect(err).toBeInstanceOf(ApiV1Error);
     expect(err.status).toBe(502);
-    expect(onNeedsLogin).not.toHaveBeenCalled();
   });
 
   it("403 vira ForbiddenError com a mensagem do escopo", async () => {
@@ -517,91 +428,25 @@ describe("erros tipados", () => {
   });
 });
 
-describe("sessão humana (login com o token)", () => {
-  afterEach(() => vi.restoreAllMocks());
-
+describe("sessão humana (só conferência)", () => {
   it("check: GET /api/session devolve authenticated", async () => {
-    const r = recorder();
+    const calls: Call[] = [];
     const fetchFn = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
-      r.calls.push({ url: String(input), method: init.method ?? "GET", headers: new Headers(init.headers), body: init.body, credentials: init.credentials });
+      calls.push({ url: String(input), method: init.method ?? "GET", headers: new Headers(init.headers), body: init.body, credentials: init.credentials });
       return jsonRes({ authenticated: false });
     }) as typeof fetch;
-    const s = createSessionClient({ fetch: fetchFn });
-    expect(await s.check()).toBe(false);
-    expect(r.calls[0]).toMatchObject({ url: "/api/session", method: "GET", credentials: "same-origin" });
+    expect(await createSessionClient({ fetch: fetchFn }).check()).toBe(false);
+    expect(calls[0]).toMatchObject({ url: "/api/session", method: "GET", credentials: "same-origin" });
   });
 
-  it("login: POST JSON {token} na mesma origem; 204 resolve", async () => {
-    const calls: Call[] = [];
-    const fetchFn = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
-      calls.push({ url: String(input), method: init.method ?? "GET", headers: new Headers(init.headers), body: init.body, credentials: init.credentials });
-      return new Response(null, { status: 204 });
-    }) as typeof fetch;
-    await createSessionClient({ fetch: fetchFn }).login("segredo-123");
-    expect(calls).toHaveLength(1);
-    expect(calls[0].method).toBe("POST");
-    expect(calls[0].url).toBe("/api/session");
-    expect(calls[0].credentials).toBe("same-origin");
-    expect(calls[0].headers.get("Content-Type")).toBe("application/json");
-    expect(JSON.parse(String(calls[0].body))).toEqual({ token: "segredo-123" });
-  });
-
-  it("login: 401 vira UnauthorizedError com a mensagem do servidor", async () => {
-    const fetchFn = (async () => jsonRes({ detail: "Token de sessão inválido." }, 401)) as typeof fetch;
-    const err = await createSessionClient({ fetch: fetchFn }).login("x").catch((e) => e);
-    expect(err).toBeInstanceOf(UnauthorizedError);
-    expect(err.message).toBe("Token de sessão inválido.");
-  });
-
-  it("login: 429 vira TooManyRequestsError com retryAfter em segundos (número ou data HTTP)", async () => {
-    const secs = (async () => jsonRes({ detail: "Muitas tentativas." }, 429, { "Retry-After": "42" })) as typeof fetch;
-    const e1 = await createSessionClient({ fetch: secs }).login("x").catch((e) => e);
-    expect(e1).toBeInstanceOf(TooManyRequestsError);
-    expect(e1.status).toBe(429);
-    expect(e1.retryAfter).toBe(42);
-    expect(e1.message).toBe("Muitas tentativas.");
-
-    vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 10, 4, 12, 0, 0));
-    const date = (async () =>
-      jsonRes({ detail: "x" }, 429, { "Retry-After": new Date(Date.UTC(2026, 10, 4, 12, 1, 30)).toUTCString() })) as typeof fetch;
-    expect((await createSessionClient({ fetch: date }).login("x").catch((e) => e)).retryAfter).toBe(90);
-
-    const none = (async () => jsonRes({ detail: "x" }, 429)) as typeof fetch;
-    expect((await createSessionClient({ fetch: none }).login("x").catch((e) => e)).retryAfter).toBeNull();
-  });
-
-  it("login: 422 e 403 viram os erros tipados", async () => {
-    const e422 = await createSessionClient({ fetch: (async () => jsonRes({ detail: [{ loc: ["body", "token"], msg: "Field required" }] }, 422)) as typeof fetch })
-      .login("")
-      .catch((e) => e);
-    expect(e422).toBeInstanceOf(ValidationError);
-    const e403 = await createSessionClient({ fetch: (async () => jsonRes({ detail: "Origem não permitida." }, 403)) as typeof fetch })
-      .login("x")
-      .catch((e) => e);
-    expect(e403).toBeInstanceOf(ForbiddenError);
-  });
-
-  it("logout: DELETE /api/session", async () => {
-    const calls: Call[] = [];
-    const fetchFn = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
-      calls.push({ url: String(input), method: init.method ?? "GET", headers: new Headers(init.headers), body: init.body, credentials: init.credentials });
-      return new Response(null, { status: 204 });
-    }) as typeof fetch;
-    await createSessionClient({ fetch: fetchFn }).logout();
-    expect(calls.map((c) => [c.method, c.url, c.credentials])).toEqual([["DELETE", "/api/session", "same-origin"]]);
+  it("não há login nem logout no cliente", () => {
+    const s = createSessionClient() as Record<string, unknown>;
+    expect(s.login).toBeUndefined();
+    expect(s.logout).toBeUndefined();
   });
 
   it("o cliente v1 expõe a sessão em api.session", async () => {
     const fetchFn = (async () => jsonRes({ authenticated: true })) as typeof fetch;
     expect(await createApiV1({ fetch: fetchFn }).session.check()).toBe(true);
-  });
-
-  it("nada é gravado em localStorage/sessionStorage", async () => {
-    localStorage.clear();
-    sessionStorage.clear();
-    const fetchFn = (async () => new Response(null, { status: 204 })) as typeof fetch;
-    await createSessionClient({ fetch: fetchFn }).login("segredo-123");
-    expect(localStorage.length).toBe(0);
-    expect(sessionStorage.length).toBe(0);
   });
 });

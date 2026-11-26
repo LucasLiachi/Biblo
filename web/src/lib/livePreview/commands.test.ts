@@ -128,7 +128,7 @@ describe("colar", () => {
 describe("autocomplete de [[ (CA1)", () => {
   const resolver = () => {
     const mock = createMockApi();
-    return createV1LinkResolver(createApiV1({ fetch: mock.fetch, sessionUrl: null }), FIXTURE_IDS.secondBrain);
+    return createV1LinkResolver(createApiV1({ fetch: mock.fetch }), FIXTURE_IDS.secondBrain);
   };
 
   it("sugere notas da biblioteca e completa com o slug e ]]", async () => {

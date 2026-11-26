@@ -14,7 +14,7 @@ afterEach(async () => {
 
 async function setup(note: string | { source: string }, opts: { resolver?: LinkResolver | null } = {}) {
   const mock = createMockApi();
-  const api = createApiV1({ fetch: mock.fetch, sessionUrl: null });
+  const api = createApiV1({ fetch: mock.fetch });
   const resolver = opts.resolver === undefined ? createV1LinkResolver(api, FIXTURE_IDS.secondBrain) : opts.resolver;
   const source = typeof note === "string" ? (await api.notes.get(note)).body : note.source;
   const onOpenLink = vi.fn();

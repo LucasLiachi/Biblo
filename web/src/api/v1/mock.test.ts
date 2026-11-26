@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
-import { createApiV1, createSessionClient, TooManyRequestsError, type ApiV1 } from "./client";
+import { createApiV1, createSessionClient, type ApiV1 } from "./client";
 import { ConflictError, ForbiddenError, NotFoundError, UnauthorizedError, ValidationError } from "./errors";
 import { FIXTURE_IDS } from "./fixtures";
 import { createMockApi, type MockApi } from "./mock";
@@ -391,42 +391,24 @@ describe("mock server: sessão humana", () => {
     expect(mock.session.authenticated).toBe(true);
   });
 
-  it("sem sessão: a rota dá 401, o cliente sinaliza needsLogin; login com o token certo abre", async () => {
-    const m = createMockApi({ authenticated: false, token: "certo" });
-    const onNeedsLogin = vi.fn();
-    const a = createApiV1({ fetch: m.fetch, onNeedsLogin });
+  it("sem sessão: a rota dá 401 (UnauthorizedError) e o GET /api/session diz false", async () => {
+    const m = createMockApi({ authenticated: false });
+    const a = createApiV1({ fetch: m.fetch });
     await expect(a.libraries.list()).rejects.toBeInstanceOf(UnauthorizedError);
-    expect(onNeedsLogin).toHaveBeenCalledTimes(1);
-    await expect(a.session.login("errado")).rejects.toMatchObject({ status: 401, message: "Token de sessão inválido." });
-    await a.session.login("certo");
-    expect(m.session.authenticated).toBe(true);
-    expect(await a.libraries.list()).toHaveLength(2);
+    expect(await a.session.check()).toBe(false);
   });
 
-  it("expire() simula a expiração: o próximo pedido dá 401 e sinaliza needsLogin", async () => {
-    const onNeedsLogin = vi.fn();
-    const a = createApiV1({ fetch: mock.fetch, onNeedsLogin });
+  it("expire() simula a perda da sessão: o próximo pedido dá 401", async () => {
+    const a = createApiV1({ fetch: mock.fetch });
     await a.libraries.list();
     mock.session.expire();
     await expect(a.libraries.list()).rejects.toBeInstanceOf(UnauthorizedError);
-    expect(onNeedsLogin).toHaveBeenCalledTimes(1);
   });
 
-  it("logout fecha a sessão", async () => {
-    await api.session.logout();
-    expect(mock.session.authenticated).toBe(false);
-    expect(await api.session.check()).toBe(false);
-  });
-
-  it("422 para corpo inválido e 429 com Retry-After depois de 5 erros", async () => {
-    const m = createMockApi({ authenticated: false, token: "certo" });
-    const res = await m.fetch("/api/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-    expect(res.status).toBe(422);
-    const s = createSessionClient({ fetch: m.fetch });
-    for (let i = 0; i < 5; i++) await expect(s.login("errado")).rejects.toMatchObject({ status: 401 });
-    const err = await s.login("certo").catch((e) => e);
-    expect(err).toBeInstanceOf(TooManyRequestsError);
-    expect(err.retryAfter).toBe(60);
+  it("não existe login nem logout: POST e DELETE em /api/session dão 405", async () => {
+    const post = await mock.fetch("/api/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    expect(post.status).toBe(405);
+    expect((await mock.fetch("/api/session", { method: "DELETE" })).status).toBe(405);
   });
 
   it("POST, PATCH e PUT sem Content-Type JSON (e sem multipart) são recusados com 415", async () => {
@@ -437,8 +419,6 @@ describe("mock server: sessão humana", () => {
       body: JSON.stringify({ folder_id: null }),
     });
     expect(res.status).toBe(415);
-    const login = await mock.fetch("/api/session", { method: "POST", body: JSON.stringify({ token: "x" }) });
-    expect(login.status).toBe(415);
     const patch = await mock.fetch(`/api/v1/notes/${n.id}`, {
       method: "PATCH",
       headers: { "If-Match": `"${n.current_revision}"` },
@@ -448,7 +428,7 @@ describe("mock server: sessão humana", () => {
     const put = await mock.fetch(`/api/v1/notes/${n.id}`, { method: "PUT", body: "{}" });
     expect(put.status).toBe(415);
     // DELETE e GET não exigem corpo JSON
-    expect((await mock.fetch("/api/session", { method: "DELETE" })).status).toBe(204);
+    expect((await mock.fetch(`/api/v1/notes/${n.id}`, { method: "DELETE", headers: { "If-Match": `"${n.current_revision}"` } })).status).not.toBe(415);
   });
 });
 

@@ -23,7 +23,7 @@ afterEach(async () => {
 
 async function setup(extra: Record<string, unknown> = {}) {
   const mock = createMockApi();
-  const api = createApiV1({ fetch: mock.fetch, sessionUrl: null });
+  const api = createApiV1({ fetch: mock.fetch });
   const props = {
     noteId: FIXTURE_IDS.transformers,
     path: "knowledge/nota.md",

@@ -6,7 +6,7 @@ em `api/requirements.txt` e `api/requirements-dev.txt`.
 
 ## Convenções
 - Configuração só em `app/config.py`. `settings` é importado, nunca lido do ambiente direto.
-- Rotas em `app/routers/`, todas sob `/api` e protegidas por `Depends(verify_session_token)`.
+- Rotas em `app/routers/`, todas sob `/api` e protegidas por `Depends(verify_session_token)`. Sessão humana = par TCP `WEB_PROXY_IP` (o `biblo_web`) ou `X-Biblo-Token`; sem login nem cookie (`services/auth_session.py`).
 - Escrita de notas por `If-Match` (ETag da revisão); o indexador é avisado por `enqueue_notes` dentro da transação.
 - Corpos de requisição são modelos Pydantic. Erros saem como `HTTPException` com `detail` em português.
 - Dentro de `BaseHTTPMiddleware`, devolva `JSONResponse`; não levante `HTTPException`, que vira 500.

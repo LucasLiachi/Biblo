@@ -1,10 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
-import { forgetSession } from "./api/client";
 import { FIXTURE_IDS } from "./api/v1";
-import { apiV1 } from "./api/v1/instance";
 import { createMockApi, type MockApi } from "./api/v1/mock";
 import { clearPendingConflicts } from "./hooks/useSave";
 import { SPLIT_MODE_KEY } from "./components/NoteWorkspace";
@@ -46,10 +44,8 @@ const jsonRes = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 function stub(authenticated = true, files?: (method: string, url: string) => Response | undefined) {
-  forgetSession();
-  apiV1.reset();
   clearPendingConflicts();
-  mock = createMockApi({ authenticated, token: "certo" });
+  mock = createMockApi({ authenticated });
   calls = [];
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = String(input);
@@ -75,7 +71,7 @@ afterEach(() => {
 });
 
 async function openNote() {
-  await waitFor(() => expect(screen.getAllByRole("button", { name: "Sair" }).length).toBeGreaterThan(0));
+  await screen.findByRole("tree", { name: "Bibliotecas" });
   const tree = await screen.findByRole("tree", { name: "Bibliotecas" });
   for (const name of FOLDERS) fireEvent.click(await within(tree).findByText(name));
   fireEvent.click(await within(tree).findByText(`${SLUG}.md`));
@@ -150,7 +146,7 @@ describe("App: atalhos do Obsidian (D1)", () => {
   it("a dica do cabeçalho mostra Ctrl P", async () => {
     stub();
     render(<App />);
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Sair" }).length).toBeGreaterThan(0));
+    await screen.findByRole("tree", { name: "Bibliotecas" });
     const search = screen.getByRole("button", { name: /Buscar nas bibliotecas/ });
     expect(search.textContent).toContain("Ctrl P");
   });
@@ -180,7 +176,7 @@ describe("App: menu do conhecimento e paleta", () => {
   it("as telas da nota (histórico, backlinks, propriedades) exigem nota aberta", async () => {
     stub();
     render(<App />);
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Sair" }).length).toBeGreaterThan(0));
+    await screen.findByRole("tree", { name: "Bibliotecas" });
     fireEvent.click(screen.getByRole("button", { name: "Conhecimento" }));
     const history = await screen.findByRole("menuitem", { name: "Histórico da nota" });
     expect(history.getAttribute("aria-disabled")).toBe("true");
@@ -203,7 +199,7 @@ describe("App: menu do conhecimento e paleta", () => {
   it("a paleta só mostra os comandos da nota quando há nota aberta, e a divisão fica salva no localStorage", async () => {
     stub();
     render(<App />);
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Sair" }).length).toBeGreaterThan(0));
+    await screen.findByRole("tree", { name: "Bibliotecas" });
     key({ key: "p", code: "KeyP", ctrlKey: true });
     const palette = await screen.findByRole("dialog", { name: "Busca e comandos" });
     expect(within(palette).queryByText("Alternar divisão lado a lado")).toBeNull();
@@ -234,56 +230,17 @@ describe("App: menu do conhecimento e paleta", () => {
   });
 });
 
-describe("App: sessão", () => {
-  it("Sair esquece a sessão do cliente v1 e limpa os rascunhos não gravados", async () => {
-    stub();
-    const reset = vi.spyOn(apiV1, "reset");
-    render(<App />);
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Sair" }).length).toBeGreaterThan(0));
-    fireEvent.click(screen.getAllByRole("button", { name: "Sair" })[0]);
-    expect(await screen.findByRole("dialog", { name: "Entrar no Biblo" })).toBeTruthy();
-    expect(reset).toHaveBeenCalled();
-  });
-
-  it("depois de entrar de novo, regrava o que falhou com 401 (flush)", async () => {
-    let failing = true;
-    stub(true, (m, u) => (failing && m === "PATCH" && u.startsWith("/api/v1/notes/") ? jsonRes({ detail: "Sessão inválida." }, 401) : undefined));
+describe("App: 401 ao gravar (sem tela de login)", () => {
+  it("mostra erro, não pede token e mantém o rascunho no editor", async () => {
+    stub(true, (m, u) => (m === "PATCH" && u.startsWith("/api/v1/notes/") ? jsonRes({ detail: "Sessão inválida." }, 401) : undefined));
     render(<App />);
     await openNote();
     fireEvent.change(screen.getByLabelText("Editor"), { target: { value: "texto novo" } });
     key({ key: "s", code: "KeyS", ctrlKey: true });
-    expect(await screen.findByRole("dialog", { name: "Entrar no Biblo" })).toBeTruthy();
-    failing = false;
-    mock.session.authenticated = false;
-    fireEvent.change(screen.getByLabelText("Token de acesso"), { target: { value: "certo" } });
-    fireEvent.click(screen.getByRole("button", { name: "Entrar" }));
-    await waitFor(() => expect(mock.db.notes.find((n) => n.id === FIXTURE_IDS.transformers)!.body).toBe("texto novo"));
+    await waitFor(() => expect(patches().length).toBeGreaterThan(0));
+    await waitFor(() => expect(screen.getByRole("group", { name: "Salvamento da nota" }).textContent).toMatch(/erro|falh|não/i));
+    expect(screen.queryByLabelText("Token de acesso")).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Entrar no Biblo" })).toBeNull();
+    expect((screen.getByLabelText("Editor") as HTMLTextAreaElement).value).toBe("texto novo");
   });
-
-  it("sessão expirada (401) mantém os rascunhos não gravados (só o logout limpa)", async () => {
-    stub();
-    render(<App />);
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Sair" }).length).toBeGreaterThan(0));
-    const { signalNeedsLogin } = await import("./api/v1/client");
-    const hook = await import("./hooks/useSave");
-    const spy = vi.spyOn(hook, "clearPendingConflicts");
-    act(() => signalNeedsLogin());
-    await screen.findByRole("dialog", { name: "Entrar no Biblo" });
-    expect(spy).not.toHaveBeenCalled();
-  });
-
-  for (const [nome, status] of [["conflito", 409], ["erro", 500]] as const) {
-    it(`Sair com a nota em ${nome} pede confirmação`, async () => {
-      stub(true, (m, u) => (m === "PATCH" && u.startsWith("/api/v1/notes/") ? jsonRes({ detail: "falhou" }, status) : undefined));
-      render(<App />);
-      await openNote();
-      fireEvent.change(screen.getByLabelText("Editor"), { target: { value: "texto novo" } });
-      key({ key: "s", code: "KeyS", ctrlKey: true });
-      await waitFor(() => expect(patches().length).toBeGreaterThan(0));
-      await new Promise((r) => setTimeout(r, 50));
-      fireEvent.click(screen.getAllByRole("button", { name: "Sair" })[0]);
-      expect(await screen.findByText("Há alterações não gravadas. Sair mesmo assim?")).toBeTruthy();
-      expect(screen.queryByRole("dialog", { name: "Entrar no Biblo" })).toBeNull();
-    });
-  }
 });

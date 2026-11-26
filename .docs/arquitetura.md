@@ -20,13 +20,13 @@
 
 ## API
 
-Rotas sob `/api`. Todas, exceto `/api/health` e `/api/session`, exigem o cookie `biblo_session` ou o header
-`X-Biblo-Token`.
+Rotas sob `/api`. Todas, exceto `/api/health` e `/api/session`, exigem sessão humana: pedido cujo par TCP é o `biblo_web`
+(`WEB_PROXY_IP`, 172.31.61.10, uvicorn com `--no-proxy-headers`) ou o header `X-Biblo-Token` (scripts na 6111, com limite por IP). Não há login nem cookie.
 
 | Método | Rota | Resposta |
 | :--- | :--- | :--- |
 | GET | `/health` | `status`, `db_connected` |
-| GET | `/session` | 204 + cookie `HttpOnly`, `SameSite=Strict`, `Path=/api` |
+| GET | `/session` | `{"authenticated": bool}` (só confere; não emite nada) |
 | GET | `/models?all=` | Modelos de chat do servidor configurado (filtro remove embedding, imagem, áudio, vídeo, TTS, tempo real, robótica e agentes; `all=true` devolve a lista crua); 503 se indisponível |
 | GET | `/settings/llm` | `{base_url, has_api_key, default_model, guide_prompt, embedding_provider, embedding_model, embedding_dim}` (o token nunca é devolvido) |
 | PUT | `/settings/llm` `{base_url, api_key?, default_model, guide_prompt, embedding_provider?, embedding_model?}` | Salva e reconfigura chat e embeddings; campo omitido mantém, `api_key: ""` remove; trocar embeddings invalida e recalcula os vetores; 422 se a URL não for http(s) |
@@ -130,7 +130,7 @@ O conhecimento (notas, revisões, anexos) mora no schema `biblo` e é a fonte da
 | Arquivo | Papel |
 | :--- | :--- |
 | `App.tsx` | Estado dos documentos abertos, autosave por caminho (1,5 s), conflito, gestão de pastas, polling de 4 s (árvore, índice, documento ativo) |
-| `api/client.ts` | Sessão por cookie, chamadas e leitura do SSE |
+| `api/client.ts` | Chamadas e leitura do SSE (sem login) |
 | `components/MarkdownEditor.tsx`, `MarkdownPreview.tsx` | CodeMirror 6 e preview |
 | `components/DiagramCanvas.tsx` | Excalidraw (carregado sob demanda) |
 | `components/LibraryTree.tsx`, `DocumentTabs.tsx`, `Breadcrumb.tsx` | Navegação |

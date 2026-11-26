@@ -43,7 +43,7 @@ beforeEach(() => {
   localStorage.clear();
   clearPendingConflicts();
   mock = createMockApi();
-  api = createApiV1({ fetch: mock.fetch, sessionUrl: null });
+  api = createApiV1({ fetch: mock.fetch });
 });
 
 afterEach(() => {

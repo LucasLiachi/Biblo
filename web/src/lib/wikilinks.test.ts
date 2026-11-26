@@ -84,7 +84,7 @@ describe("extractSection", () => {
 describe("createV1LinkResolver (contrato do ED-T01: wikilinks por biblioteca)", () => {
   const setup = () => {
     const mock = createMockApi();
-    const api = createApiV1({ fetch: mock.fetch, sessionUrl: null });
+    const api = createApiV1({ fetch: mock.fetch });
     return { mock, api };
   };
 

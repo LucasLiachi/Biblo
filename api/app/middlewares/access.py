@@ -1,9 +1,8 @@
 """Dependências de autenticação da API v1 (KB-T02, spec FEAT_BIBLO_CONHECIMENTO_NO_BANCO § 3.2, CA6).
 
 Credenciais aceitas:
-- **Sessão humana**: cookie ``biblo_session`` emitido pelo login (``POST /api/session``) ou cabeçalho ``X-Biblo-Token``
-  (scripts do humano). É superusuário: passa por
-  qualquer ``require_scope``.
+- **Sessão humana**: pedido cujo par TCP é o ``biblo_web`` (``WEB_PROXY_IP``) ou cabeçalho
+  ``X-Biblo-Token`` (scripts do humano). É superusuário: passa por qualquer ``require_scope``.
 - **Token de serviço**: cabeçalho ``Authorization: Bearer bbl_<prefixo>_<segredo>`` (padrão RFC 6750, o que clientes
   HTTP e SDKs já sabem mandar). Escolhido no lugar de um cabeçalho próprio para não ser confundido com o
   ``X-Biblo-Token`` da sessão.
@@ -50,8 +49,8 @@ def _unauthorized(detail: str) -> HTTPException:
 
 
 def session_token_check(request: Request) -> bool:
-    """Origem da sessão humana: cookie ``biblo_session`` emitido por ``POST /api/session`` (login com o token) ou o
-    cabeçalho ``X-Biblo-Token`` para scripts do humano. A regra mora em ``auth_session.is_human_request``, a mesma
+    """Origem da sessão humana: par TCP = ``biblo_web`` ou o cabeçalho ``X-Biblo-Token`` para
+    scripts do humano. A regra mora em ``auth_session.is_human_request``, a mesma
     usada pelas rotas legadas (``security.verify_session_token``).
     """
     return auth_session.is_human_request(request)
@@ -66,7 +65,7 @@ def is_human_session(request: Request) -> bool:
 
 
 def client_ip(request: Request) -> str:
-    """IP do cliente como o uvicorn o vê (X-Forwarded-For só é aceito do biblo_web: FORWARDED_ALLOW_IPS)."""
+    """IP do cliente como o uvicorn o vê (uvicorn com --no-proxy-headers: é o par TCP real)."""
     return request.client.host if request.client else "desconhecido"
 
 
@@ -121,7 +120,7 @@ async def require_human_session(
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Esta rota exige a sessão humana do Biblo.")
     if is_human_session(request):
         return HUMAN
-    raise _unauthorized("Sessão local ausente ou inválida. Entre no Biblo com o token de sessão.")
+    raise _unauthorized("Sessão local ausente ou inválida. Abra o Biblo por http://127.0.0.1:6110 ou use X-Biblo-Token.")
 
 
 def require_scope(*scopes: str) -> Callable[..., Awaitable[Principal]]:

@@ -23,7 +23,7 @@ from app import db
 from app.config import settings
 from app.main import app
 from app.middlewares.access import Principal, require_human_session, require_read, require_scope
-from app.services import auth, auth_session
+from app.services import auth
 
 pytestmark = pytest.mark.skipif(os.environ.get("BIBLO_TEST_DB") != "1", reason="defina BIBLO_TEST_DB=1 com Postgres acessível")
 
@@ -389,11 +389,13 @@ async def test_unknown_token_audit_is_aggregated_per_ip_and_minute(client: httpx
     assert [json.loads(r["details"])["ip"] for r in rows] == ["10.9.1.1", "10.9.1.2"]
 
 
-async def test_legacy_routes_answer_403_to_service_tokens_even_with_a_session_cookie(client: httpx.AsyncClient) -> None:
+async def test_legacy_routes_answer_403_to_service_tokens_even_with_a_session_header(client: httpx.AsyncClient) -> None:
     c = await _create(client, "tudo", ["ler", "publicar", "escrever"])
     h = _bearer(c["token"])
     assert (await client.get("/api/index/status", headers=h)).status_code == 403
     assert (await client.get("/api/settings/llm", headers=h)).status_code == 403
-    client.cookies.set("biblo_session", auth_session.issue())
-    assert (await client.get("/api/index/status", headers=h)).status_code == 403  # Bearer não soma com o cookie
+    web = httpx.ASGITransport(app=app, client=(settings.WEB_PROXY_IP, 12345))  # par = biblo_web, com Bearer válido
+    async with httpx.AsyncClient(transport=web, base_url="http://localhost") as w:
+        assert (await w.get("/api/index/status", headers=h)).status_code == 403  # Bearer decide sozinho: nunca vira humano
+        assert (await w.get("/api/v1/clients", headers=h)).status_code == 403
     assert (await client.get("/api/index/status", headers=_bearer(auth.generate_token().token))).status_code == 401

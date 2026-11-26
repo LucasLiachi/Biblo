@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     CHAT_RATE_LIMIT_PER_MINUTE: int = 10
 
     # Origens e hosts aceitos (anti-CSRF e anti-DNS-rebinding).
+    # IP fixo do biblo_web na biblo_net: pedido cujo par TCP é este IP é a sessão humana (docker-compose.yml).
+    WEB_PROXY_IP: str = "172.31.61.10"
     ALLOWED_HOSTS: list[str] = ["localhost", "127.0.0.1", "biblo_api"]
     # 6110: web do compose (nginx); 6122: o mesmo web embutido no Athena pelo labframe (../labframe/Caddyfile, que
     # repassa a Origin como veio); 2010: Vite em dev (web/vite.config.ts), com proxy /api.
@@ -57,7 +59,7 @@ class Settings(BaseSettings):
         "http://127.0.0.1:2010",
     ]
 
-    # Token de login do humano (POST /api/session) e header X-Biblo-Token para scripts. Opcional: vazio = a API o gera
+    # Token do header X-Biblo-Token para scripts do humano. Opcional: vazio = a API o gera
     # em SESSION_TOKEN_FILE na primeira subida (KB-T09). Com valor no ambiente, ele tem prioridade. Fora do repr.
     SESSION_TOKEN: str = Field(default="", repr=False)
     SESSION_TOKEN_FILE: Path = Path("/data/.session-token")
@@ -80,7 +82,7 @@ class Settings(BaseSettings):
     def require_session_token(self) -> "Settings":
         """Token forte fora de teste: do ambiente (prioridade) ou do arquivo, que a API gera na primeira subida."""
         token = self.SESSION_TOKEN.strip()
-        self.SESSION_TOKEN = token  # o login compara exatamente o valor que passou na validação
+        self.SESSION_TOKEN = token  # o X-Biblo-Token compara exatamente o valor que passou na validação
         if self.BIBLO_ENV == "test":
             if not token:
                 self.SESSION_TOKEN = secrets.token_urlsafe(32)

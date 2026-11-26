@@ -17,9 +17,9 @@ RUN mkdir -p /data && chown 1000:1000 /data
 # (definidos no compose), nunca como root.
 USER 1000:1000
 EXPOSE 8000
-# --proxy-headers só vale para os IPs de FORWARDED_ALLOW_IPS (env lida pelo uvicorn; padrão 127.0.0.1). O compose
-# aponta para o biblo_web: X-Forwarded-For de qualquer outro cliente é ignorado.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+# --no-proxy-headers é obrigatório: o uvicorn novo liga proxy_headers por padrão, e então X-Forwarded-For (que o cliente
+# pode forjar) trocaria request.client. A sessão humana depende de request.client ser o par TCP real (WEB_PROXY_IP).
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]
 
 # Imagem de verificação: docker compose run --rm biblo_api_test
 FROM base AS test
@@ -28,5 +28,6 @@ USER root
 COPY requirements-dev.txt pyproject.toml ./
 RUN pip install --no-cache-dir -r requirements-dev.txt
 COPY tests/ ./tests/
+COPY Dockerfile ./Dockerfile
 USER 1000:1000
 CMD ["sh", "-c", "ruff check app tests && pytest -q"]

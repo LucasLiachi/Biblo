@@ -20,26 +20,20 @@ fixtures deterministas e um mock server em memória. Entregue no **ED-T01**. O c
 ```ts
 import { createApiV1 } from "../api/v1";
 
-export const apiV1 = createApiV1(); // base /api/v1, confere a sessão em GET /api/session (cookie HttpOnly)
+export const apiV1 = createApiV1(); // base /api/v1, sem login: a API reconhece o navegador pelo caminho (biblo_web)
 const tree = await apiV1.libraries.tree(libraryId);
 ```
 
-Opções: `baseUrl` (padrão `/api/v1`), `fetch` (injetável), `sessionUrl` (`null` desliga a sessão, ex.: cliente com
-token de API) e `onNeedsLogin` (padrão `signalNeedsLogin`, que dispara o evento `biblo:needs-login` em `window`).
+Opções: `baseUrl` (padrão `/api/v1`) e `fetch` (injetável).
 
-### Sessão humana (login com o token)
+### Sessão humana (sem login)
 
-Nenhuma rota entrega o token: a pessoa o cola uma vez na tela `Login` (`components/Login.tsx`), e a API grava o cookie
-HttpOnly `biblo_session` (7 dias). O token não fica em `localStorage`, `sessionStorage` nem em estado global.
+Não há login, logout nem cookie: a API trata como humano o pedido que chega pelo `biblo_web`.
 
-- `api.session` (ou `createSessionClient({ fetch? })`): `check()` → `GET /api/session` (`{authenticated}`) ·
-  `login(token)` → `POST /api/session` `{"token"}` (204; 401 `UnauthorizedError`; 429 `TooManyRequestsError` com
-  `retryAfter` em segundos, do `Retry-After`; 422 `ValidationError`; 403 `ForbiddenError`) · `logout()` → `DELETE` (401 conta como "já saiu"; rede/5xx rejeitam e a sessão continua).
-- Antes da primeira chamada o cliente confere a sessão uma vez. Sem sessão ele **não** tenta abrir: chama
-  `onNeedsLogin` e lança `UnauthorizedError` sem chamar a rota. Um 401 de qualquer rota faz o mesmo (expirou ou saiu)
-  e a sessão volta a ser conferida na próxima chamada. O cliente de arquivos antigo (`api/client.ts`) segue a mesma regra.
-- As telas usam `useSession()` (`hooks/useSession.ts`): `status` (`checking` · `authenticated` · `needsLogin` ·
-  `error`), `needsLogin`, `reason` (`initial` · `expired` · `logout`), `login`, `logout`, `retry`.
+- `api.session` (ou `createSessionClient({ fetch? })`): só `check()` → `GET /api/session` (`{authenticated}`).
+- O cliente **não** confere a sessão antes das chamadas; um 401 vira `UnauthorizedError` (mensagem de erro, sem tela de login).
+- As telas usam `useSession()` (`hooks/useSession.ts`): `status` (`checking` · `authenticated` · `unauthenticated` ·
+  `error`) e `retry`. `unauthenticated` mostra o aviso "Abra o Biblo por http://127.0.0.1:6110".
 - Todo POST/PATCH/PUT leva `Content-Type: application/json` (ou é multipart). POSTs sem corpo (`notes.unarchive`,
   `revisions.restore`) mandam `{}`.
 Todo método de leitura (GET) aceita, por último, `{ signal }` para cancelar (`AbortController`).
@@ -97,7 +91,7 @@ Toda escrita sobre nota existente manda `If-Match: "<current_revision>"` (o núm
 
 | Status | Classe | Campos úteis |
 | :--- | :--- | :--- |
-| 401 | `UnauthorizedError` | sem nova tentativa: o cliente sinaliza "precisa login" (`onNeedsLogin`) |
+| 401 | `UnauthorizedError` | sem nova tentativa; vira mensagem de erro |
 | 403 | `ForbiddenError` | `message` (ex.: escopo sem permissão) |
 | 404 | `NotFoundError` | |
 | 409 | `ConflictError` (alias `ConflictErrorV1`) | `current: NoteRevision \| null` (a revisão atual, para o `ConflictModal`), `sentRevision` |
@@ -136,12 +130,9 @@ expect(mock.calls.filter((c) => c.method === "PATCH").map((c) => c.body.save.typ
 
 - `mock.calls`: `{method, path (com query), headers, body}` (JSON já lido ou `FormData`).
 - `mock.failNext({method?, path?, status, detail?}, {times?})`: simula 403/500 (e 401 pontual; o cliente não tenta de novo).
-- Sessão: `createMockApi({ authenticated?: boolean = true, token?: string = "token-de-teste" })`. `mock.session.authenticated`
-  (leitura e escrita) e `mock.session.expire()`. Sem sessão, toda rota da v1 sem `Authorization` responde 401. Login:
-  token certo → 204; errado → 401; corpo sem `token` → 422; 5 erros seguidos → 429 com `Retry-After: 60`.
+- Sessão: `createMockApi({ authenticated?: boolean = true })`. `mock.session.authenticated` (leitura e escrita) e
+  `mock.session.expire()`. Sem sessão, toda rota da v1 sem `Authorization` responde 401. `/api/session` só aceita GET.
 - POST, PATCH e PUT sem `Content-Type: application/json` (e sem multipart) → 415, como o `security.py`; DELETE não exige.
-- O 429 do mock é simplificado (5 erros seguidos). O servidor real conta toda tentativa de login numa janela de tempo,
-  por IP e no total.
 - `GET /notes` pagina como o servidor: `limit` padrão 100 (1 a 1000, fora disso 422) e `offset` ≥ 0; `total` traz a
   contagem completa. **Listagens completas** usam `libraries.tree(id)` (`/libraries/{id}/tree`) ou paginam por `total`
   (`offset += limit` até `offset >= total`); nunca suponha que `notes.list()` sem `limit` traz tudo.

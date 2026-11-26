@@ -1,4 +1,4 @@
-import { ApiV1Error, errorFromResponse, PayloadTooLargeError, UnauthorizedError } from "./errors";
+import { errorFromResponse, PayloadTooLargeError } from "./errors";
 import { ifMatch } from "./helpers";
 import {
   MAX_ATTACHMENT_BYTES,
@@ -51,45 +51,6 @@ export interface ApiV1Options {
   baseUrl?: string;
   /** fetch injetável (testes usam `createMockApi().fetch`). Padrão: `globalThis.fetch` no momento da chamada. */
   fetch?: typeof fetch;
-  /**
-   * Endpoint da sessão humana (cookie HttpOnly gravado pelo login). Antes da primeira chamada o cliente confere
-   * `GET` nele; `null` desliga (ex.: cliente com token de API).
-   */
-  sessionUrl?: string | null;
-  /**
-   * Chamado quando a sessão humana falta ou caiu (sessão não autenticada ou 401 de uma rota). Padrão:
-   * `signalNeedsLogin()`, que dispara o evento global `biblo:needs-login` (o `useSession` escuta).
-   */
-  onNeedsLogin?: () => void;
-}
-
-/** Evento global (em `window`) que avisa as telas de que é preciso fazer login de novo. */
-export const NEEDS_LOGIN_EVENT = "biblo:needs-login";
-
-/** Avisa as telas de que é preciso fazer login (qualquer cliente, antigo ou v1, chama isto num 401). */
-export function signalNeedsLogin(): void {
-  if (typeof globalThis.dispatchEvent === "function") globalThis.dispatchEvent(new Event(NEEDS_LOGIN_EVENT));
-}
-
-/** 429 no login: `retryAfter` em segundos (do cabeçalho `Retry-After`), ou `null` se ele não veio. */
-export class TooManyRequestsError extends ApiV1Error {
-  constructor(
-    message: string,
-    public readonly retryAfter: number | null,
-    detail?: unknown,
-  ) {
-    super(429, message, detail);
-  }
-}
-
-/** `Retry-After` em segundos: aceita número de segundos ou data HTTP. */
-export function parseRetryAfter(value: string | null): number | null {
-  if (!value) return null;
-  const trimmed = value.trim();
-  if (/^\d+$/.test(trimmed)) return Number(trimmed);
-  const at = Date.parse(trimmed);
-  if (Number.isNaN(at)) return null;
-  return Math.max(0, Math.ceil((at - Date.now()) / 1000));
 }
 
 export interface SessionClientOptions {
@@ -98,38 +59,17 @@ export interface SessionClientOptions {
   fetch?: typeof fetch;
 }
 
-/**
- * Sessão humana. O token é colado uma vez na tela de login e enviado só no `login`; quem guarda a sessão é o
- * cookie HttpOnly que a API grava (o JavaScript nunca o lê). Nada aqui guarda o token.
- */
+/** Sessão humana: só conferência. Não há login nem logout (a API reconhece o navegador pelo caminho). */
 export function createSessionClient(options: SessionClientOptions = {}) {
   const url = options.url ?? "/api/session";
   const doFetch: typeof fetch = (input, init) => (options.fetch ?? globalThis.fetch)(input, init);
 
   return {
-    /** `GET`: a sessão está aberta? Erros de rede/servidor sobem (não significam "precisa login"). */
+    /** `GET`: o pedido é do humano? Erros de rede/servidor sobem. */
     async check(): Promise<boolean> {
       const res = await doFetch(url, { method: "GET", credentials: "same-origin" });
       if (!res.ok) throw await errorFromResponse(res);
       return Boolean(((await res.json()) as { authenticated?: unknown }).authenticated);
-    },
-    /** `POST {token}`: 204 abre a sessão. 401 → `UnauthorizedError`, 429 → `TooManyRequestsError`. */
-    async login(token: string): Promise<void> {
-      const res = await doFetch(url, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token }),
-      });
-      if (res.ok) return;
-      const err = await errorFromResponse(res);
-      if (res.status === 429) throw new TooManyRequestsError(err.message, parseRetryAfter(res.headers.get("Retry-After")), err.detail);
-      throw err;
-    },
-    /** `DELETE`: sair. */
-    async logout(): Promise<void> {
-      const res = await doFetch(url, { method: "DELETE", credentials: "same-origin" });
-      if (!res.ok && res.status !== 401) throw await errorFromResponse(res);
     },
   };
 }
@@ -179,26 +119,8 @@ function checkSize(file: File) {
 /** Cliente tipado da API v1. Crie um por aplicação (ou um por teste, com o mock). */
 export function createApiV1(options: ApiV1Options = {}) {
   const base = (options.baseUrl ?? "/api/v1").replace(/\/$/, "");
-  const sessionUrl = options.sessionUrl === undefined ? "/api/session" : options.sessionUrl;
   const doFetch: typeof fetch = (input, init) => (options.fetch ?? globalThis.fetch)(input, init);
-  const onNeedsLogin = options.onNeedsLogin ?? signalNeedsLogin;
-  const sessionClient = createSessionClient({ url: sessionUrl ?? undefined, fetch: doFetch });
-  let session: Promise<void> | null = null;
-
-  /** Confere a sessão uma vez; sem sessão, avisa "precisa login" e não chama a rota. */
-  function ensureSession(): Promise<void> {
-    if (!sessionUrl) return Promise.resolve();
-    if (!session) {
-      session = sessionClient.check().then((ok) => {
-        if (!ok) {
-          onNeedsLogin();
-          throw new UnauthorizedError("Faça login para continuar.");
-        }
-      });
-      session.catch(() => (session = null));
-    }
-    return session;
-  }
+  const sessionClient = createSessionClient({ fetch: doFetch });
 
   async function send(path: string, spec: RequestSpec = {}): Promise<Response> {
     const headers: Record<string, string> = {};
@@ -219,13 +141,7 @@ export function createApiV1(options: ApiV1Options = {}) {
     };
     const url = `${base}${path}${toQuery(spec.query)}`;
 
-    await ensureSession();
     const res = await doFetch(url, init);
-    if (res.status === 401 && sessionUrl) {
-      // Expirou (7 dias) ou saiu: o cookie não se renova sozinho, então volta para a tela de login.
-      session = null;
-      onNeedsLogin();
-    }
     if (!res.ok) throw await errorFromResponse(res, spec.revision ?? null);
     return res;
   }
@@ -241,11 +157,7 @@ export function createApiV1(options: ApiV1Options = {}) {
     json<T>(path, { method: "POST", json: body, revision });
 
   return {
-    /** Esquece a sessão conferida (logout): a próxima chamada confere `GET /api/session` de novo. */
-    reset(): void {
-      session = null;
-    },
-    /** Sessão humana (login com o token, conferir, sair). */
+    /** Sessão humana (só conferir). */
     session: sessionClient,
 
     notes: {

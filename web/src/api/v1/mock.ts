@@ -7,11 +7,8 @@
  * Reproduz o contrato da spec `FEAT_BIBLO_CONHECIMENTO_NO_BANCO` § 3.2–§ 3.3: revisões por tipo, `If-Match` (409 com
  * a revisão atual, 428 sem cabeçalho), validação do CONTRATO na biblioteca que valida (422 com `loc`), renomear
  * atualizando wikilinks, backlinks/menções, grafo, busca textual, entregas, anexos, importação e clientes.
- * Sessão humana (`/api/session`): `GET` → `{authenticated}`, `POST {token}` → 204 (token certo) / 401 / 422 / 429 com
- * `Retry-After` depois de 5 erros seguidos, `DELETE` → 204. Começa aberta (`authenticated: true`); sem sessão, toda
- * rota da v1 sem `Authorization` responde 401. `mock.session.expire()` simula a expiração; 403 se simula com `failNext`.
- * O 429 do mock é simplificado (5 erros seguidos); o servidor real conta **toda** tentativa de login numa janela de
- * tempo, por IP e no total.
+ * Sessão humana (`/api/session`): só `GET` → `{authenticated}` (sem login nem logout). Começa aberta (`authenticated: true`);
+ * sem sessão, toda rota da v1 sem `Authorization` responde 401. `mock.session.expire()` simula o 401; 403 com `failNext`.
  * POST, PATCH e PUT precisam de `Content-Type: application/json` (ou multipart): sem isso, 415 (DELETE não).
  */
 import { createFixtures, revisionId, toRef, type Fixtures } from "./fixtures";
@@ -68,7 +65,7 @@ export interface MockApi {
 export interface MockSession {
   /** Sessão aberta? Pode ser alterado direto nos testes. */
   authenticated: boolean;
-  /** Simula a expiração (7 dias) ou um logout em outra aba. */
+  /** Simula a perda da sessão (a API passa a responder 401). */
   expire(): void;
 }
 
@@ -78,17 +75,11 @@ export interface MockOptions {
   seed?: () => Fixtures;
   /** Sessão humana já aberta no início (padrão `true`). */
   authenticated?: boolean;
-  /** Token que o login aceita (padrão `"token-de-teste"`). */
-  token?: string;
 }
 
 /** Paginação de `GET /notes`, igual à do servidor. */
 const NOTES_DEFAULT_LIMIT = 100;
 const NOTES_MAX_LIMIT = 1000;
-
-/** Erros de login seguidos antes do 429, e a espera anunciada em `Retry-After`. */
-const MOCK_LOGIN_MAX_FAILURES = 5;
-const MOCK_LOGIN_RETRY_AFTER = 60;
 
 class HttpError extends Error {
   constructor(
@@ -121,14 +112,12 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   const base = options.base ?? "/api/v1";
   const sessionUrl = options.sessionUrl ?? "/api/session";
   const seed = options.seed ?? createFixtures;
-  const sessionToken = options.token ?? "token-de-teste";
   const session: MockSession = {
     authenticated: options.authenticated ?? true,
     expire() {
       session.authenticated = false;
     },
   };
-  let loginFailures = 0;
   let db = seed();
   let seq = 0;
   const failures: Array<FailureRule & { left: number }> = [];
@@ -867,32 +856,9 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     return fail(404, `Rota do mock inexistente: ${method} ${path}`);
   }
 
-  function sessionRoute(method: string, raw: BodyInit | null | undefined): Response {
+  function sessionRoute(method: string): Response {
     if (method === "GET") return json({ authenticated: session.authenticated });
-    if (method === "DELETE") {
-      session.authenticated = false;
-      return json(null, 204);
-    }
-    if (method !== "POST") return json({ detail: "Method Not Allowed" }, 405);
-    let token: unknown = undefined;
-    try {
-      token = (JSON.parse(typeof raw === "string" ? raw : "") as { token?: unknown }).token;
-    } catch {
-      /* corpo inválido */
-    }
-    if (typeof token !== "string" || !token) {
-      return json({ detail: [{ loc: ["body", "token"], msg: "Field required", type: "missing" }] }, 422);
-    }
-    if (loginFailures >= MOCK_LOGIN_MAX_FAILURES) {
-      return json({ detail: "Muitas tentativas de login." }, 429, { "Retry-After": String(MOCK_LOGIN_RETRY_AFTER) });
-    }
-    if (token !== sessionToken) {
-      loginFailures++;
-      return json({ detail: "Token de sessão inválido." }, 401);
-    }
-    loginFailures = 0;
-    session.authenticated = true;
-    return json(null, 204);
+    return json({ detail: "Method Not Allowed" }, 405);
   }
 
   const fetchFn = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
@@ -907,7 +873,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
     ) {
       return json({ detail: "Use Content-Type: application/json." }, 415);
     }
-    if (url.pathname === sessionUrl) return sessionRoute(method, init.body);
+    if (url.pathname === sessionUrl) return sessionRoute(method);
     if (!url.pathname.startsWith(base)) return json({ detail: "Fora da API v1." }, 404);
     const path = url.pathname.slice(base.length) || "/";
     if (!session.authenticated && !headers.has("Authorization")) return json({ detail: "Sessão inválida." }, 401);
@@ -950,7 +916,6 @@ export function createMockApi(options: MockOptions = {}): MockApi {
       failures.length = 0;
       calls.length = 0;
       session.authenticated = options.authenticated ?? true;
-      loginFailures = 0;
     },
   };
 }
