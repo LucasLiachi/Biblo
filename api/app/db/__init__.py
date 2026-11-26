@@ -1,8 +1,9 @@
 """Pool do PostgreSQL e migrações aplicadas no boot.
 
 O schema evolui por migrações versionadas (`app/db/migrations/NNNN_*.sql`, ver `migrator.py`). O conhecimento
-(notas, revisões, anexos) mora no schema `biblo` e nunca é recriado. O índice legado em `public` (documents, chunks,
-links, index_meta) continua derivado e descartável: quando INDEX_VERSION muda, só ele é esvaziado e reconstruído.
+(notas, revisões, anexos) mora no schema `biblo` e nunca é recriado. O índice de busca em `public` (chunks e index_meta;
+documents e links legados saíram na 0004, KB-D11) é derivado e descartável: quando INDEX_VERSION muda, só ele é esvaziado
+e reconstruído.
 """
 
 import asyncpg
@@ -12,8 +13,8 @@ from app.db import migrator
 
 # Suba quando o parser mudar o que é extraído (chunks, títulos, links): força reindexação completa.
 INDEX_VERSION = 3
-# O role da produção se chama `biblo`: com o search_path padrão ("$user", public), biblo.links esconderia o
-# public.links do indexador atual. Código novo usa sempre o prefixo `biblo.`.
+# O role da produção se chama `biblo`: com o search_path padrão ("$user", public), uma tabela de mesmo nome em `biblo`
+# esconderia a de `public`. Fixar `public` mantém o comportamento; código novo usa sempre o prefixo `biblo.`.
 SERVER_SETTINGS = {"search_path": "public"}
 
 _pool: asyncpg.Pool | None = None
@@ -53,10 +54,8 @@ async def ensure_schema(conn: asyncpg.Connection) -> bool:
     current = await conn.fetchval("SELECT schema_version FROM public.index_meta WHERE id = 1")
     if current != INDEX_VERSION:
         async with conn.transaction():
-            # Só o índice derivado: documents legados (chunks e links caem por FK) e os chunks das notas, que o
-            # indexador refaz no boot. Nada de TRUNCATE ... CASCADE: ele esvaziaria public.chunks inteira.
-            await conn.execute("DELETE FROM public.documents")
-            await conn.execute("DELETE FROM public.chunks WHERE note_id IS NOT NULL")
+            # Só o índice derivado: os chunks das notas, que o indexador refaz no boot.
+            await conn.execute("DELETE FROM public.chunks")
             await conn.execute("UPDATE public.index_meta SET schema_version = $1, updated_at = now() WHERE id = 1", INDEX_VERSION)
         rebuilt = True
     return rebuilt

@@ -47,7 +47,7 @@ async def test_0003_applies_reverts_and_reapplies(fresh: asyncpg.Connection) -> 
     assert migrations[2].name == "indices_revisoes"
     await migrator.migrate(fresh, migrations[:2])
     assert await _indexdef(fresh) is None
-    assert (await migrator.migrate(fresh)).applied == [3]
+    assert (await migrator.migrate(fresh, migrations[:3])).applied == [3]
     definition = await _indexdef(fresh)
     assert definition is not None
     assert "(restored_from_id)" in definition and "WHERE (restored_from_id IS NOT NULL)" in definition
@@ -57,5 +57,5 @@ async def test_0003_applies_reverts_and_reapplies(fresh: asyncpg.Connection) -> 
     assert await fresh.fetchval("SELECT max(version) FROM public.schema_migrations") == 2
     assert await fresh.fetchval("SELECT to_regnamespace('biblo')") is not None  # só o índice sai
 
-    assert (await migrator.migrate(fresh)).applied == [3]
+    assert (await migrator.migrate(fresh, migrations[:3])).applied == [3]
     assert await _indexdef(fresh) == definition
