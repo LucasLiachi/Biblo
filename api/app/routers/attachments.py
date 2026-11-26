@@ -59,8 +59,11 @@ async def list_attachments(
     library_id: UUID | None = None,
     q: str | None = Query(None, max_length=200),
     note_id: UUID | None = None,
+    limit: int = Query(500, ge=1, le=2000),
+    offset: int = Query(0, ge=0),
     pool: asyncpg.Pool = Depends(get_pool),
 ) -> list[dict[str, Any]]:
+    """Mais novos primeiro; páginas de `limit` (padrão 500, como antes) a partir de `offset`."""
     where: list[str] = ["true"]
     args: list[Any] = []
     if library_id:
@@ -76,8 +79,11 @@ async def list_attachments(
         where.append(f"lower(a.name) LIKE ${len(args)}")
     async with pool.acquire() as conn:
         rows = await conn.fetch(
-            f"SELECT {svc.COLUMNS} FROM biblo.attachments a WHERE {' AND '.join(where)} ORDER BY a.created_at DESC LIMIT 500",
+            f"SELECT {svc.COLUMNS} FROM biblo.attachments a WHERE {' AND '.join(where)} ORDER BY a.created_at DESC, a.id"
+            f" LIMIT ${len(args) + 1} OFFSET ${len(args) + 2}",
             *args,
+            limit,
+            offset,
         )
         used = await svc.used_by(conn, [r["id"] for r in rows])
     return [svc.attachment_out(r, used.get(r["id"])) for r in rows]

@@ -190,7 +190,7 @@ function noteSpecs(): NoteSpec[] {
       title: "Arquitetura Transformer",
       area: "TEC",
       subarea: "IA",
-      frontmatter: fm(202606120900, "permanente", ["https://arxiv.org/abs/1706.03762"], ["ia", "deep-learning"]),
+      frontmatter: fm(202606120900, "permanente", ["https://arxiv.org/abs/1706.03762"], ["ia", "deep-learning"]), // ds-allow-url: fonte citada no frontmatter de exemplo
       revisions: [
         { author: "importacao", type: "manual", body: transformersV1, message: "Importado do second-brain", at: 270 },
         { author: "humano", type: "autosave", body: `${transformersV1}\n\n## Encoder`, at: 300 },
@@ -236,7 +236,7 @@ function noteSpecs(): NoteSpec[] {
       title: "Embeddings vetoriais",
       area: "TEC",
       subarea: "IA",
-      frontmatter: fm(202606110900, "permanente", ["https://example.org/embeddings"], ["ia", "nlp"]),
+      frontmatter: fm(202606110900, "permanente", ["https://example.org/embeddings"], ["ia", "nlp"]), // ds-allow-url: fonte citada no frontmatter de exemplo
       revisions: [
         {
           author: "importacao",
@@ -260,7 +260,7 @@ function noteSpecs(): NoteSpec[] {
       title: "Retrieval-Augmented Generation",
       area: "TEC",
       subarea: "IA",
-      frontmatter: fm(202606150900, "permanente", ["https://arxiv.org/abs/2005.11401"], ["ia", "rag"]),
+      frontmatter: fm(202606150900, "permanente", ["https://arxiv.org/abs/2005.11401"], ["ia", "rag"]), // ds-allow-url: fonte citada no frontmatter de exemplo
       revisions: [
         {
           author: "importacao",
@@ -286,7 +286,7 @@ function noteSpecs(): NoteSpec[] {
       title: "Geração aumentada por recuperação",
       area: "TEC",
       subarea: "IA",
-      frontmatter: fm(202607010900, "rascunho", ["https://example.org/rag-pt"], ["ia", "rag"]),
+      frontmatter: fm(202607010900, "rascunho", ["https://example.org/rag-pt"], ["ia", "rag"]), // ds-allow-url: fonte citada no frontmatter de exemplo
       revisions: [
         {
           author: "humano",
@@ -309,7 +309,7 @@ function noteSpecs(): NoteSpec[] {
       title: "Desenvolvimento orientado a testes",
       area: "TEC",
       subarea: "DEV",
-      frontmatter: fm(202606200900, "permanente", ["https://example.org/tdd"], ["dev", "testes"]),
+      frontmatter: fm(202606200900, "permanente", ["https://example.org/tdd"], ["dev", "testes"]), // ds-allow-url: fonte citada no frontmatter de exemplo
       revisions: [
         {
           author: "importacao",
@@ -334,7 +334,7 @@ function noteSpecs(): NoteSpec[] {
       title: "Sanitização de markdown",
       area: "TEC",
       subarea: "SEG",
-      frontmatter: fm(202610300900, "literatura", ["https://example.org/xss"], ["seguranca", "xss"]),
+      frontmatter: fm(202610300900, "literatura", ["https://example.org/xss"], ["seguranca", "xss"]), // ds-allow-url: fonte citada no frontmatter de exemplo
       revisions: [
         {
           author: "vegapunk",
@@ -348,7 +348,7 @@ function noteSpecs(): NoteSpec[] {
             '<img src="x" onerror="alert(1)">',
             "[clique aqui](javascript:alert(1))",
             "[dados](data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==)",
-            "![imagem externa](https://example.org/rastreio.png)",
+            "![imagem externa](https://example.org/rastreio.png)", // ds-allow-url: fonte citada no frontmatter de exemplo
           ].join("\n"),
         },
       ],
@@ -362,7 +362,7 @@ function noteSpecs(): NoteSpec[] {
       title: "Índices vetoriais (pgvector)",
       area: "TEC",
       subarea: "DADOS",
-      frontmatter: fm(202606180900, "permanente", ["https://github.com/pgvector/pgvector"], ["dados", "postgres"]),
+      frontmatter: fm(202606180900, "permanente", ["https://github.com/pgvector/pgvector"], ["dados", "postgres"]), // ds-allow-url: fonte citada no frontmatter de exemplo
       revisions: [
         {
           author: "importacao",
@@ -397,7 +397,7 @@ function noteSpecs(): NoteSpec[] {
       title: "Fluxo de caixa",
       area: "ADM",
       subarea: "FIN",
-      frontmatter: fm(202606220900, "permanente", ["https://example.org/fluxo"], ["financas"]),
+      frontmatter: fm(202606220900, "permanente", ["https://example.org/fluxo"], ["financas"]), // ds-allow-url: fonte citada no frontmatter de exemplo
       revisions: [
         {
           author: "importacao",
@@ -445,7 +445,7 @@ function noteSpecs(): NoteSpec[] {
       title: "Epistemologia",
       area: "HUM",
       subarea: "FIL",
-      frontmatter: fm(202606250900, "permanente", ["https://example.org/epistemologia"], ["filosofia"]),
+      frontmatter: fm(202606250900, "permanente", ["https://example.org/epistemologia"], ["filosofia"]), // ds-allow-url: fonte citada no frontmatter de exemplo
       revisions: [
         {
           author: "importacao",
@@ -469,7 +469,7 @@ function noteSpecs(): NoteSpec[] {
       title: "Phrasal verbs",
       area: "IDI",
       subarea: "EN",
-      frontmatter: fm(202606260900, "literatura", ["https://example.org/phrasal"], ["ingles"]),
+      frontmatter: fm(202606260900, "literatura", ["https://example.org/phrasal"], ["ingles"]), // ds-allow-url: fonte citada no frontmatter de exemplo
       revisions: [{ author: "importacao", type: "manual", at: 600, body: LONG_BODY }],
     },
     {
@@ -609,7 +609,7 @@ export function createFixtures(): Fixtures {
       revision_id: revisionId(ID.hostile, 1),
       revision_number: 1,
       previous_revision_id: null,
-      source: { url: "https://example.org/xss", title: "XSS em markdown", kind: "web" },
+      source: { url: "https://example.org/xss", title: "XSS em markdown", kind: "web" }, // ds-allow-url: fonte citada no frontmatter de exemplo
       created_at: t(3600),
     },
     {
@@ -622,7 +622,7 @@ export function createFixtures(): Fixtures {
       revision_id: revisionId(ID.pgvector, 2),
       revision_number: 2,
       previous_revision_id: revisionId(ID.pgvector, 1),
-      source: { url: "https://www.youtube.com/watch?v=exemplo", title: "pgvector na prática", kind: "video" },
+      source: { url: "https://www.youtube.com/watch?v=exemplo", title: "pgvector na prática", kind: "video" }, // ds-allow-url: fonte citada no frontmatter de exemplo
       created_at: t(3672),
     },
   ];

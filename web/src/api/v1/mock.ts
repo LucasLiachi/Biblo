@@ -776,7 +776,10 @@ export function createMockApi(options: MockOptions = {}): MockApi {
             (!q || a.name.toLowerCase().includes(q)) &&
             (!params.get("note_id") || a.used_by.some((n) => n.id === params.get("note_id"))),
         );
-      return json(list);
+      // Igual ao servidor: mais novos primeiro, `limit` padrão 500 e `offset`.
+      const limit = Number(params.get("limit") ?? 500);
+      const offset = Number(params.get("offset") ?? 0);
+      return json([...list].reverse().slice(offset, offset + limit));
     }
     if (is("GET", "attachments", null)) {
       const a = db.attachments.find((x) => x.id === p[1]) ?? fail(404, "Anexo não encontrado.");
@@ -893,7 +896,7 @@ export function createMockApi(options: MockOptions = {}): MockApi {
   }
 
   const fetchFn = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
-    const url = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url, "http://mock.local");
+    const url = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url, "http://mock.local"); // ds-allow-url: base fictícia só para montar a URL
     const method = (init.method ?? "GET").toUpperCase();
     const headers = new Headers(init.headers);
     // Como o security.py: método inseguro com corpo (POST, PATCH, PUT) exige JSON ou multipart; DELETE e GET não.
