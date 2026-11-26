@@ -360,6 +360,8 @@ export interface SearchQuery {
   area?: string;
   subarea?: string;
   limit?: number;
+  /** `hybrid` soma a busca por significado quando o servidor tem embeddings (KB-D10); o padrão é `text`. */
+  mode?: "text" | "hybrid";
 }
 
 /** Nota que casou com a busca (`services/notes_search.py`); `snippet` é o trecho já truncado. */
@@ -374,9 +376,9 @@ export interface NoteSearchHit {
   updated_at: IsoDateTime;
 }
 
-/** Resposta de `GET /api/v1/search`: busca textual nas notas ativas. */
+/** Resposta de `GET /api/v1/search`. `mode` diz a busca que de fato rodou (`hybrid` cai para `text` sem embeddings). */
 export interface SearchResult {
-  mode: "text";
+  mode: "text" | "hybrid";
   items: NoteSearchHit[];
   total: number;
 }

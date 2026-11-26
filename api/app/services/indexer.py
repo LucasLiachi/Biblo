@@ -2,8 +2,11 @@
 
 O banco é a fonte (KB-T06). Não há watcher de arquivos: toda escrita de nota enfileira o id dela (`enqueue_notes`,
 chamado por `revisions.add_revision`) e o worker reindexa em lote, depois de um debounce curto. No boot, notas ativas
-sem chunks são indexadas (índice vazio = reindexação completa). Embeddings ficaram de fora (backlog B9): os chunks
-guardam `embedding = NULL` e a busca é textual (`portuguese_unaccent`).
+sem chunks são indexadas (índice vazio = reindexação completa).
+
+Embeddings (KB-D10): depois de cada lote, `embed_pending` preenche o vetor dos chunks sem embedding (ou de outro modelo),
+fora da transação de indexação. Provedor desligado ou fora do ar não atrasa nada: o chunk fica com `NULL`, a busca
+continua textual e a tentativa seguinte espera `EMBED_RETRY_SECONDS`.
 """
 
 import asyncio
@@ -15,11 +18,19 @@ import asyncpg
 
 from app.config import settings
 from app.importer.vault import collect_tags, header_fields
+from app.services.embeddings import EmbeddingsClient, EmbeddingsUnavailable, embeddings_client
 from app.services.links_graph import resolve_key
 from app.services.parser import Chunk, extract_wikilinks, parse_markdown, strip_code
 
 DEBOUNCE_SECONDS = 0.5
 MAX_ATTEMPTS = 3  # nota ainda invisível (transação de criação aberta) é tentada de novo
+EMBED_BATCH = 32
+EMBED_RETRY_SECONDS = 60.0
+EMBED_PENDING_SQL = """
+SELECT c.id, c.heading, c.text FROM public.chunks c
+WHERE c.note_id IS NOT NULL AND (c.embedding IS NULL OR c.embedding_model IS DISTINCT FROM $1)
+ORDER BY c.id LIMIT $2
+"""
 
 
 class IndexerState:
@@ -49,8 +60,12 @@ def build_chunks(title: str, body: str) -> list[Chunk]:
 
 
 class Indexer:
-    def __init__(self, pool: asyncpg.Pool | None) -> None:
+    def __init__(self, pool: asyncpg.Pool | None, embedder: EmbeddingsClient | None = None) -> None:
         self.pool = pool
+        self.embedder = embedder or embeddings_client
+        self._embed_retry_at = 0.0
+        self._embed_task: asyncio.Task[int] | None = None
+        self._embed_lock = asyncio.Lock()
         self.state = IndexerState()
         self.debounce = DEBOUNCE_SECONDS
         self._pending: set[str] = set()
@@ -71,9 +86,10 @@ class Indexer:
         self._task = asyncio.create_task(self._worker())
 
     async def stop(self) -> None:
-        if self._task:
-            self._task.cancel()
-            await asyncio.gather(self._task, return_exceptions=True)
+        for task in (self._task, self._embed_task):
+            if task:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     # ---------- fila ----------
 
@@ -105,6 +121,7 @@ class Indexer:
                         self.state.last_error = f"{note_id}: {exc}"
                 await self.refresh_counts()
             self.state.status = "idle"
+        self.schedule_embeddings()
 
     def _retry(self, note_id: str) -> None:
         self._attempts[note_id] = self._attempts.get(note_id, 0) + 1
@@ -192,14 +209,66 @@ class Indexer:
             except Exception as exc:
                 self.state.last_error = f"{row['id']}: {exc}"
         await self.refresh_counts()
+        self.schedule_embeddings()
         self.state.last_reconciliation = datetime.now(UTC).isoformat()
         self.state.status = "idle"
         return {"scanned": len(rows), "reindexed": changed, "removed": int(removed or 0)}
 
     async def embeddings_reconfigured(self) -> None:
-        """Embeddings estão fora desta entrega (B9): só atualiza os contadores."""
+        """Modelo ou provedor trocou: tenta já (sem esperar o intervalo) e refaz os vetores do modelo antigo."""
+        self._embed_retry_at = 0.0
+        self.state.embeddings_error = None
         if self.pool is not None:
             await self.refresh_counts()
+            self.schedule_embeddings()
+
+    def schedule_embeddings(self) -> None:
+        """Roda `embed_pending` em segundo plano (um por vez): provedor lento não segura o indexador nem o boot."""
+        if self.pool is None or not self.embedder.enabled:
+            self.state.embedding_model = self.embedder.model_id if self.embedder.enabled else "desativado"
+            return
+        if self._embed_task is None or self._embed_task.done():
+            self._embed_task = asyncio.create_task(self.embed_pending())
+
+    async def embed_pending(self, max_chunks: int | None = None) -> int:
+        """Preenche os vetores que faltam, em lotes, fora de qualquer transação. Devolve quantos gravou."""
+        async with self._embed_lock:
+            return await self._embed_pending(max_chunks)
+
+    async def _embed_pending(self, max_chunks: int | None) -> int:
+        if self.pool is None:
+            return 0
+        if not self.embedder.enabled:
+            self.state.embedding_model = "desativado"
+            await self.refresh_counts()
+            return 0
+        self.state.embedding_model = self.embedder.model_id
+        loop = asyncio.get_running_loop()
+        if loop.time() < self._embed_retry_at:
+            return 0
+        done = 0
+        while max_chunks is None or done < max_chunks:
+            size = EMBED_BATCH if max_chunks is None else min(EMBED_BATCH, max_chunks - done)
+            async with self.pool.acquire() as conn:
+                rows = await conn.fetch(EMBED_PENDING_SQL, self.embedder.model_id, size)
+            if not rows:
+                break
+            try:
+                vectors = await self.embedder.embed([f"{r['heading']}\n{r['text']}" for r in rows], kind="document")
+                async with self.pool.acquire() as conn:
+                    # Só grava se o chunk ainda é o mesmo: a nota pode ter sido reindexada enquanto o vetor era calculado.
+                    await conn.executemany(
+                        "UPDATE public.chunks SET embedding = $2::vector, embedding_model = $3 WHERE id = $1 AND text = $4",
+                        [(r["id"], str(v), self.embedder.model_id, r["text"]) for r, v in zip(rows, vectors, strict=True)],
+                    )
+            except Exception as exc:  # provedor fora, resposta torta: o chunk fica sem vetor e a busca segue textual
+                self.state.embeddings_error = str(exc) if isinstance(exc, EmbeddingsUnavailable) else f"embeddings: {exc}"
+                self._embed_retry_at = loop.time() + EMBED_RETRY_SECONDS
+                break
+            done += len(rows)
+            self.state.embeddings_error = None
+        await self.refresh_counts()
+        return done
 
     async def refresh_counts(self) -> None:
         assert self.pool is not None

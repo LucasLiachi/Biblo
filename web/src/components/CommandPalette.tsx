@@ -92,10 +92,10 @@ export function CommandPalette({
     }
     const timer = setTimeout(() => {
       apiV1.search
-        .query({ q, limit: 8 })
+        .query({ q, limit: 8, mode: "hybrid" })
         .then((res) => {
           setHits(res.items);
-          setSearchNote("busca textual");
+          setSearchNote(res.mode === "hybrid" ? "busca por texto e significado" : "busca textual");
         })
         .catch((err) => {
           setHits([]);

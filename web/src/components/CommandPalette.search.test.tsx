@@ -34,7 +34,7 @@ describe("KB-T11 — busca da paleta sobre as notas (apiV1.search)", () => {
     );
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "zeppelin" } });
     const item = await screen.findByText("Gateway", undefined, { timeout: 2000 });
-    expect(query).toHaveBeenCalledWith({ q: "zeppelin", limit: 8 });
+    expect(query).toHaveBeenCalledWith({ q: "zeppelin", limit: 8, mode: "hybrid" });
     expect(screen.getByText(/roteador zeppelin/)).toBeTruthy();
     fireEvent.click(item);
     expect(onOpenNote).toHaveBeenCalledWith("nota-1");
