@@ -15,6 +15,7 @@ import asyncpg
 
 from app.config import settings
 from app.importer.vault import collect_tags, header_fields
+from app.services.links_graph import resolve_key
 from app.services.parser import Chunk, extract_wikilinks, parse_markdown, strip_code
 
 DEBOUNCE_SECONDS = 0.5
@@ -161,13 +162,7 @@ class Indexer:
         }
         await conn.execute("DELETE FROM biblo.note_links WHERE source_note_id = $1::uuid", note["id"])
         for key in keys:
-            target = await conn.fetchval(
-                "SELECT id FROM biblo.notes WHERE library_id = $1::uuid AND status = 'ativa' AND lower(slug) = $2"
-                " AND id <> $3::uuid ORDER BY created_at, id LIMIT 1",
-                note["library_id"],
-                key.rsplit("/", 1)[-1],
-                note["id"],
-            )
+            target = await resolve_key(conn, note["library_id"], key, note["id"])
             await conn.execute(
                 "INSERT INTO biblo.note_links (source_note_id, target_key, target_note_id) VALUES ($1::uuid, $2, $3)"
                 " ON CONFLICT DO NOTHING",

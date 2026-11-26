@@ -97,6 +97,18 @@ describe("createV1LinkResolver (contrato do ED-T01: wikilinks por biblioteca)", 
     expect(await rasc.resolve("Embeddings vetoriais")).toBeNull();
   });
 
+  it("outra biblioteca pelo prefixo: resolve e sugere com `slug/` (item 9); o local ganha", async () => {
+    const { api } = setup();
+    const rasc = createV1LinkResolver(api, FIXTURE_IDS.rascunhos);
+    expect(await rasc.resolve("second-brain/Embeddings vetoriais")).toBe(FIXTURE_IDS.embeddings);
+    expect(await rasc.resolve("biblioteca-que-nao-existe/Embeddings vetoriais")).toBeNull();
+    const items = await rasc.suggest("second-brain/embed");
+    expect(items.map((i) => i.key)).toContain(`second-brain/${(await api.notes.get(FIXTURE_IDS.embeddings)).slug}`);
+    expect(items.every((i) => i.key.startsWith("second-brain/"))).toBe(true);
+    const sb = createV1LinkResolver(api, FIXTURE_IDS.secondBrain);
+    expect(await sb.resolve("rascunhos/Embeddings vetoriais")).toBe(FIXTURE_IDS.embeddings); // local ganha
+  });
+
   it("guarda em cache: a segunda resolução não chama a API", async () => {
     const { api, mock } = setup();
     const r = createV1LinkResolver(api, FIXTURE_IDS.secondBrain);
