@@ -66,14 +66,15 @@ serviço com `ler`), e a sessão SSE só aceita comandos de quem a abriu.
 
 | Tabela | Conteúdo |
 | :--- | :--- |
-| `documents` | `path` (começa pela biblioteca), `link_key` (caminho sem extensão, minúsculo), `kind`, `title`, `content_hash` |
-| `chunks` | `ordinal`, `start_line`, `end_line`, `heading`, `text`, `embedding vector(768)` (nulo sem provedor), `embedding_model`, `tsv` (`portuguese_unaccent`, título com peso A) |
-| `links` | `source_id`, `target_key` (alvo normalizado do `[[wikilink]]`) |
+| `chunks` | `note_id` (obrigatório), `ordinal`, `start_line`, `end_line`, `heading`, `text`, `embedding vector(768)` (nulo sem provedor), `embedding_model`, `tsv` (`portuguese_unaccent`, título com peso A) |
 | `index_meta` | `schema_version`, provedor, modelo e dimensão de embeddings |
+
+As tabelas `documents` e `links` do índice de arquivos antigo saíram na migração `0004` (KB-D11). Links e backlinks
+moram em `biblo.note_links`.
 
 O schema evolui por migrações versionadas (`NNNN_nome.sql`), aplicadas na subida; migração falha impede a API de subir.
 O conhecimento (notas, revisões, anexos) mora no schema `biblo` e é a fonte da verdade; nunca é recriado. Este índice
-legado é derivado e descartável: se `schema_version` difere de `INDEX_VERSION`, só ele é esvaziado e reconstruído.
+é derivado e descartável: se `schema_version` difere de `INDEX_VERSION`, só ele é esvaziado e reconstruído.
 
 ## Indexador (`api/app/services/indexer.py`)
 
@@ -108,8 +109,9 @@ legado é derivado e descartável: se `schema_version` difere de `INDEX_VERSION`
 - **`GET /api/v1/search`**: `mode=text` (padrão, o de sempre) ou `mode=hybrid` (texto + vetor por nota, RRF). A resposta
   diz o modo que de fato rodou: sem embeddings, `hybrid` vira `text`. A paleta de comandos pede `hybrid`.
 - **Escopo**: com `library`, texto e vetor só consideram documentos cujo `path` começa por `<biblioteca>/`.
-- **Wikilinks**: `[[alvo]]` resolve só dentro da biblioteca do documento (`link_key` igual a `<biblioteca>/<alvo>` ou
-  terminando em `/<alvo>` na mesma biblioteca); backlinks também ficam restritos à biblioteca.
+- **Wikilinks** (`links_graph.resolve_key`): o último segmento entre os slugs da biblioteca da nota; sem destino lá,
+  `[[outra-biblioteca/…/nota]]` acha a nota na biblioteca cujo slug é o primeiro segmento. Os backlinks seguem os links
+  resolvidos (`biblo.note_links`) e podem vir de outra biblioteca.
 - **Chat**: system prompt fixo; os trechos vão numa mensagem de usuário separada, em
   `<retrieved_documents><document path heading lines>`, com atributos e texto escapados e limitados a
   `RAG_MAX_CONTEXT_TOKENS × 4` caracteres. O histórico segue depois.

@@ -231,7 +231,8 @@ async def test_empty_database_gets_every_migration(connect: Connect) -> None:
         r["table_name"]
         for r in await conn.fetch("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'")
     }
-    assert {"documents", "chunks", "links", "index_meta", "schema_migrations"} <= legacy
+    assert {"chunks", "index_meta", "schema_migrations"} <= legacy
+    assert not {"documents", "links"} & legacy  # índice legado de arquivos removido pela 0004 (KB-D11)
 
 
 @needs_db
@@ -259,13 +260,17 @@ async def test_legacy_index_is_kept_and_baselined(connect: Connect) -> None:
     await _legacy_index(conn)
     before = await _snapshot(conn)
 
-    assert await db.ensure_schema(conn) is False  # nada a reindexar: o índice atual sobrevive
-    assert await _snapshot(conn) == before
+    assert before["documents"] and before["links"]
+    assert await db.ensure_schema(conn) is False  # baseline da 0001: nada é recriado do zero
     rows = await conn.fetch("SELECT version, baseline FROM public.schema_migrations ORDER BY version")
     assert [(r["version"], r["baseline"]) for r in rows][:2] == [(1, True), (2, False)]
-    # o indexador atual continua achando as tabelas dele pelos nomes sem schema (search_path fixo)
-    assert await conn.fetchval("SELECT count(*) FROM links") == 2
-    assert await conn.fetchval("SELECT count(*) FROM chunks c JOIN documents d ON d.id = c.document_id") == 2
+    # a 0004 (KB-D11) tira o índice legado de arquivos; chunks fica só com os de nota e index_meta é preservado
+    assert await conn.fetchval("SELECT to_regclass('public.documents')") is None
+    assert await conn.fetchval("SELECT to_regclass('public.links')") is None
+    assert await conn.fetchval("SELECT count(*) FROM chunks") == 0
+    assert [tuple(r) for r in await conn.fetch("SELECT schema_version, embedding_provider FROM index_meta")] == before[
+        "index_meta"
+    ]
     assert await db.ensure_schema(conn) is False
 
 
@@ -275,7 +280,7 @@ async def test_legacy_search_path_is_pinned_even_for_role_named_biblo(connect: C
     conn = await connect()
     await db.ensure_schema(conn)
     assert await conn.fetchval("SHOW search_path") == "public"
-    assert await conn.fetchval("SELECT 'links'::regclass::text") == "links"  # public.links (sem prefixo = public)
+    assert await conn.fetchval("SELECT 'chunks'::regclass::text") == "chunks"  # public.chunks (sem prefixo = public)
     assert await conn.fetchval("SELECT 'biblo.note_links'::regclass::text") == "biblo.note_links"
 
 
@@ -302,7 +307,7 @@ async def test_unpinned_role_biblo_still_resolves_legacy_tables(connect: Connect
     try:
         assert await raw.fetchval("SHOW search_path") == '"$user", public'
         assert await raw.fetchval("SELECT current_user") == "biblo"
-        for table in ("links", "chunks", "documents", "index_meta"):
+        for table in ("chunks", "index_meta"):
             schema = await raw.fetchval(
                 "SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = $1::regclass", table
             )
@@ -316,20 +321,20 @@ async def test_older_legacy_index_is_rebuilt(connect: Connect) -> None:
     conn = await connect()
     await _legacy_index(conn, version=2)
     assert await db.ensure_schema(conn) is True  # comportamento antigo: índice derivado recriado
-    assert await conn.fetchval("SELECT count(*) FROM documents") == 0
+    assert await conn.fetchval("SELECT count(*) FROM chunks") == 0
     assert await conn.fetchval("SELECT schema_version FROM index_meta") == db.INDEX_VERSION
     assert await conn.fetchval("SELECT baseline FROM public.schema_migrations WHERE version = 1") is False
 
 
 @needs_db
 async def test_index_version_bump_empties_only_the_index(conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch) -> None:
-    await conn.execute(
-        "INSERT INTO documents (path, link_key, kind, title, content_hash) VALUES ('x.md', 'x', 'markdown', 'X', 'h')"
-    )
     lib = await conn.fetchval("SELECT id FROM biblo.libraries WHERE slug = 'second-brain'")
+    note = await _note(conn, lib, None)
+    await conn.execute("INSERT INTO chunks (note_id, ordinal, start_line, end_line, text) VALUES ($1, 0, 1, 1, 'x')", note)
     monkeypatch.setattr(db, "INDEX_VERSION", db.INDEX_VERSION + 1)
     assert await db.ensure_schema(conn) is True
-    assert await conn.fetchval("SELECT count(*) FROM documents") == 0
+    assert await conn.fetchval("SELECT count(*) FROM chunks") == 0
+    assert await conn.fetchval("SELECT count(*) FROM biblo.notes WHERE id = $1", note) == 1
     assert await conn.fetchval("SELECT schema_version FROM index_meta") == db.INDEX_VERSION
     assert await conn.fetchval("SELECT id FROM biblo.libraries WHERE slug = 'second-brain'") == lib  # conhecimento intacto
 
@@ -387,7 +392,7 @@ async def test_down_0002_restores_legacy_index_and_can_reapply(connect: Connect)
     await migrator.migrate(conn, migrator.load_migrations()[:1])  # baseline da 0001 só
     before_struct, before_data = await _legacy_structure(conn), await _snapshot(conn)
 
-    await db.ensure_schema(conn)
+    await migrator.migrate(conn, migrator.load_migrations()[:3])  # até a 0003: a 0004 apaga o legado (teste próprio)
     note = await _note(conn, await _library(conn), None)
     await conn.execute("INSERT INTO chunks (note_id, ordinal, start_line, end_line, text) VALUES ($1, 0, 1, 1, 'nota')", note)
 
@@ -398,15 +403,47 @@ async def test_down_0002_restores_legacy_index_and_can_reapply(connect: Connect)
     assert await _legacy_structure(conn) == before_struct
     assert await _snapshot(conn) == before_data
 
-    assert (await migrator.migrate(conn)).applied == [2, 3]
+    assert (await migrator.migrate(conn, migrator.load_migrations()[:3])).applied == [2, 3]
     assert await _versions(conn) == [1, 2, 3]
+
+
+@needs_db
+async def test_0004_drops_legacy_index_reverts_structure_and_reapplies(connect: Connect) -> None:
+    conn = await connect()
+    await _legacy_index(conn)
+    await migrator.migrate(conn, migrator.load_migrations()[:3])
+    after_0003 = await _legacy_structure(conn)
+    note = await _note(conn, await _library(conn), None)
+    await conn.execute("INSERT INTO chunks (note_id, ordinal, start_line, end_line, text) VALUES ($1, 0, 1, 1, 'nota')", note)
+    assert await conn.fetchval("SELECT count(*) FROM chunks WHERE document_id IS NOT NULL") == 2
+
+    assert (await migrator.migrate(conn)).applied == [4]
+    assert await conn.fetchval("SELECT to_regclass('public.documents')") is None
+    assert await conn.fetchval("SELECT to_regclass('public.links')") is None
+    assert [r["note_id"] for r in await conn.fetch("SELECT note_id FROM chunks")] == [note]  # o de nota fica
+    cols = {
+        r["column_name"]: r["is_nullable"]
+        for r in await conn.fetch(
+            "SELECT column_name, is_nullable FROM information_schema.columns"
+            " WHERE table_schema = 'public' AND table_name = 'chunks'"
+        )
+    }
+    assert "document_id" not in cols and cols["note_id"] == "NO"
+    with pytest.raises(asyncpg.NotNullViolationError):
+        await conn.execute("INSERT INTO chunks (ordinal, start_line, end_line, text) VALUES (9, 1, 1, 'sem dono')")
+
+    await migrator.rollback(conn, 4)
+    assert await _versions(conn) == [1, 2, 3]
+    assert await _legacy_structure(conn) == after_0003  # estrutura de volta; os dados legados, só pelo backup
+    assert await conn.fetchval("SELECT count(*) FROM chunks") == 1
+    assert (await migrator.migrate(conn)).applied == [4]
 
 
 @needs_db
 async def test_rollback_only_undoes_the_latest_migration(conn: asyncpg.Connection) -> None:
     with pytest.raises(migrator.MigrationError, match="0001"):
         await migrator.rollback(conn, 1)
-    assert await _versions(conn) == [1, 2, 3]
+    assert await _versions(conn) == [m.version for m in migrator.load_migrations()]
 
 
 # ── Taxonomia e pastas semeadas ────────────────────────────────────────────────────────────────────────────
@@ -648,7 +685,7 @@ async def test_chunks_point_to_exactly_one_owner(conn: asyncpg.Connection) -> No
     await conn.execute("INSERT INTO chunks (note_id, ordinal, start_line, end_line, text) VALUES ($1, 0, 1, 1, 'nota')", note)
     with pytest.raises(asyncpg.UniqueViolationError):
         await conn.execute("INSERT INTO chunks (note_id, ordinal, start_line, end_line, text) VALUES ($1, 0, 1, 1, 'x')", note)
-    with pytest.raises(asyncpg.CheckViolationError):
+    with pytest.raises(asyncpg.NotNullViolationError):  # desde a 0004 (KB-D11) todo chunk é de uma nota
         await conn.execute("INSERT INTO chunks (ordinal, start_line, end_line, text) VALUES (0, 1, 1, 'órfão')")
 
 

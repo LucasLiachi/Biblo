@@ -27,6 +27,7 @@ _NAME = re.compile(r"^(\d{4})_([a-z0-9_]+)\.sql$")
 _LOCK_KEY = 0x42_49_42_4C_4F_4D_47  # "BIBLOMG"
 #: versão do índice gravada pelo `schema.sql` antigo, equivalente à migração 0001.
 LEGACY_INDEX_VERSION = 3
+#: só para banco pré-migrador (sem schema_migrations) com índice antigo; a 0004 remove documents e links depois.
 LEGACY_TABLES = ("links", "chunks", "documents", "index_meta")
 
 
